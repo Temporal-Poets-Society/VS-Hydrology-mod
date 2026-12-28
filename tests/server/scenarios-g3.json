@@ -1,0 +1,6 @@
+[
+  {"Name": "g3_wheel_rapids", "Kind": "lab_chute", "RapidWater": true, "Wheel": true, "Spacing": 3, "QueryRiver": "lab", "QueryRapids": true, "QuerySlope": 0.02, "QueryDischarge": 1000, "Offset": [480, 0]},
+  {"Name": "g3_wheel_calm", "Kind": "lab_chute", "Wheel": true, "Spacing": 3, "Offset": [480, 80]},
+  {"Name": "g3_place_rapid", "Kind": "lab_chute", "RapidWater": true, "Spacing": 9, "ShapeCheck": true, "QueryRiver": "lab", "QueryRapids": true, "PlaceOnSourceAtSec": 10, "PlaceCell": [-4, 0, 0], "Offset": [560, 0]},
+  {"Name": "g3_place_calm", "Kind": "lab_chute", "Spacing": 9, "ShapeCheck": true, "PlaceOnSourceAtSec": 10, "PlaceCell": [-4, 0, 0], "Offset": [560, 80]}
+]

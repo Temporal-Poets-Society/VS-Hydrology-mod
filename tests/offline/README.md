@@ -3,13 +3,14 @@
 Run from the repository root, with .NET 8 SDK already installed:
 
 ```powershell
-./tests/offline/run.ps1 -Baseline # expected failures with the 0.1.11 H2 source
-./tests/offline/run.ps1           # fixed production H2; throws on a failure
+./tests/offline/run.ps1                 # production H2; throws on a failure
+./tests/offline/run.ps1 -Probe <file>   # also writes the output probe (K1, tests/KIT.md)
 ```
 
 No game process, game DLLs, packages or player data are needed. Generated files and isolated NuGet/CLI settings stay in
-the working copy. Baseline mode links H2 from commit `37d7dad` into the same harness (with the new-source wake enabled
-in both runs); it does not switch branches. Run the fixed mode last because both modes use the same build directory.
+the working copy. A changed rule shows as a case named by the probe against a reference file (`Compare-Probe.ps1`); the
+old `-Baseline` mode, which linked 0.1.11's `H2Filling.cs` (`37d7dad`) into the harness, could not compile against the
+split H2 types and was retired in R5.
 
 `Issue20.csproj` compiles the real `src/Rules/H2Filling.cs`. `GameAdapter.cs` supplies a small fake API and the liquid
 facts for stone/air/fresh/salt water. `watersim` supplies its existing calibrated engine port and the other rule ports.
@@ -31,9 +32,9 @@ For 0.1.13, the suite also exercises production `VesselsActive` across all 96 co
 checks explicit false overriding the legacy positive cache, explicit true/false canal outcomes, the `Fill` master
 switch and natural-river protection. The adapter distinguishes attribute presence and the three world keys.
 Networking, serialization and world-creation UI require the coordinator's game build/runtime checks; this harness
-does not emulate them. Baseline mode now also fails the new override cases, as expected for 0.1.11.
+does not emulate them.
 
-For 0.6.2 the suite adds, compiled out in baseline mode (`BASELINE`, which 0.1.11's H2 cannot build):
+For 0.6.2 the suite adds:
 - enclosed pockets (`PocketCases`): a walled nook, the switch, a dry end, another liquid at the rim, the 128/129-cell
   bound, a 3-deep chain woken from its top;
 - liquid-tight faces (`BarrierCases`): a source behind one feeds neither the ground rule nor a pocket. The adapter knows
@@ -47,9 +48,9 @@ For 0.6.2 the suite adds, compiled out in baseline mode (`BASELINE`, which 0.1.1
 - supplied spaces (`PondCases`, decision 0006): a pond 7 x 7 x 2 broken 2 wide on a mound over a walled hollow fills
   nothing outside it (5,054 sources without the rule), nor onto flat land at its level; a lake of 1,628 sources fills the
   hollow;
-- pond release (`ReleaseCases`, decision 0007; the rule `src/Rules/H2Release.cs` is compiled in too): the same pond,
-  each break followed by `H2Release.Opened` as the server's player break event runs it: its top layer collects on the
-  hollow's floor; onto flat land, or a plateau whose edge is 20 blocks off, nothing moves; onto a ledge whose edge is 5
+- pond release (`ReleaseCases`, decision 0007; the rule `src/Rules/PondRelease.cs`, `PondDrains.cs`,
+  `DamMarks.cs` and `HeldLevels.cs` are compiled in too): the same pond, each break followed by `PondRelease.Opened` as the server's player break event runs it: its top
+  layer collects on the hollow's floor; onto flat land, or a plateau whose edge is 20 blocks off, nothing moves; onto a ledge whose edge is 5
   blocks off, the water falls and collects at the foot; the lake's top layer fills the hollow around it; over river
   water (the query), the river takes it without rising; at `PondDrainRate` 1 (`hollow-rate`, decision 0008) two opened
   cells let out 2 sources in the first second, the emptied cells stay empty, and the drain ends within 30 s with the

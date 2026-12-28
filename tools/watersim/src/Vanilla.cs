@@ -141,6 +141,18 @@ namespace WaterSim
             return dz > 0 ? 2 : 0;
         }
 
+        bool FedByAnother(int c, int x, int y, int z, int notX, int notZ)
+        {
+            if (F.Same(c, Fl(x, y + 1, z))) return true;
+            for (int h = 0; h < 4; h++)
+            {
+                int nx = x + Dir.HX[h], nz = z + Dir.HZ[h];
+                int d = Fl(nx, y, nz);
+                if ((nx != notX || nz != notZ) && F.Same(c, d) && F.Level(d) > F.Level(c)) return true;
+            }
+            return false;
+        }
+
         void RemoveOtherLowerNeighbours(int b, int x, int y, int z, int pathFace, U u)
         {
             // hook: H1 (Hydrology): water flowing down removes only lower neighbours, never same-level ones
@@ -157,6 +169,8 @@ namespace WaterSim
                 int c = Fl(nx, y, nz);
                 if (c != 0 && (F.Level(c) < level || (pathFace == Dir.Down && F.Level(c) == level)) && F.Same(b, c))
                 {
+                    // hook: H1 (Hydrology): water that another stream feeds is not removed, that stream would put it back at once, for ever
+                    if (R.H1RemovalGuard && F.IsLiquid(b) && FedByAnother(c, nx, y, nz, x, z)) { Stats.RemovalsRefused++; continue; }
                     SetBulk(nx, y, nz, 0);
                     UpdateNeighbouringLiquids(nx, y, nz, x, z, 0, u);
                 }

@@ -12,25 +12,27 @@ namespace Hydrology
     {
         public const int SourceLevel = 7;
 
-        /// <summary>water-still-7, saltwater-still-7, rapidwater-still-7</summary>
         public static Block WaterSource, SaltSource, RapidSource;
 
-        // indexed by block id: the same flow and height in the other kind of fresh water, 0 if none
+        // tables indexed by block id, built once per world: the rules ask a block's facts here instead of reading its code or
+        // variants (a string split or lookup) many times per liquid update.
+        // toRapid/toWater: the same flow and height in the other kind of fresh water; toFalling: the falling ("d") variant;
+        // flowOf: a fresh source's flow label (1..8 for n..nw, 0 none); kindOf and handledOf: the codes below (0: not known)
+        const int FlowLabels = 8;
+        const byte KindStill = 1, KindFalling = 2, KindDirectional = 3;
+        const byte HandledNot = 1, HandledSalt = 2, HandledFresh = 3;
         static int[] toRapid = new int[0], toWater = new int[0];
-        // indexed by block id: the falling ("d") variant of the same liquid and height, 0 if none
         static int[] toFalling = new int[0];
-        // indexed by block id: a fresh-water source's flow label (1..8 for n, ne, e, se, s, sw, w, nw; 0 still, falling or
-        // not a fresh source); per flow label, the ordinary and the rapid source with it (0.1.10)
         static byte[] flowOf = new byte[0];
-        // HY-0017 (finding 9): indexed by block id, a handled liquid's flow kind: 1 still, 2 falling ("d"), 3 directional;
-        // replaces Variant["flow"] (a string lookup) in H3's and H7's per-cell loops
         static byte[] kindOf = new byte[0];
-        // Fable's pass (F4): indexed by block id, 1 not handled, 2 handled salt water, 3 handled fresh water (ordinary or
-        // rapid); Handles read the code's first part (a string split) about 15-25 times per liquid update and up to 765 times
-        // per wake scan. With R5 the rules ask Liquids every fact about a block (handled, fresh, salt, rapid, still, falling,
-        // flow label); no Variant, code part or liquid code test is left in them (C1, client side, reads its own code)
         static byte[] handledOf = new byte[0];
-        static readonly int[] waterSourceByFlow = new int[9], rapidSourceByFlow = new int[9];
+        // barrierOf: whether a block lets liquid through, found when first asked (0 until then), as mods change blocks while loading
+        const byte BarrierNone = 1, BarrierFull = 2, BarrierAsk = 3;
+        static byte[] barrierOf = new byte[0];
+        static Block[] blockOf = new Block[0];
+        static readonly int[] waterSourceByFlow = new int[FlowLabels + 1], rapidSourceByFlow = new int[FlowLabels + 1];
+        /// <summary>[ordinary or rapid, flow (0..7 from north by east, 8 falling), level].</summary>
+        static readonly int[,,] flowing = new int[2, FlowLabels + 1, SourceLevel + 1];
         static readonly string[] Flows = { "n", "ne", "e", "se", "s", "sw", "w", "nw" };
 
         public static void Init(IWorldAccessor world)
@@ -47,8 +49,12 @@ namespace Hydrology
             kindOf = new byte[max + 1];
             var handled = new byte[max + 1];
             foreach (var b in world.Blocks)
-                if (b != null && b.Id > 0) handled[b.Id] = (byte)(!HandlesByCode(b) ? 1 : b.LiquidCode == "water" ? 3 : 2);
+                if (b != null && b.Id > 0) handled[b.Id] = (byte)(!HandlesByCode(b) ? HandledNot : b.LiquidCode == "water" ? HandledFresh : HandledSalt);
             handledOf = handled;
+            barrierOf = new byte[max + 1];
+            blockOf = new Block[max + 1];
+            foreach (var b in world.Blocks)
+                if (b != null && b.Id >= 0) blockOf[b.Id] = b;
             // a world in the same process may lack a variant the previous one had
             System.Array.Clear(waterSourceByFlow);
             System.Array.Clear(rapidSourceByFlow);
@@ -56,7 +62,7 @@ namespace Hydrology
             {
                 if (b == null || !Handles(b)) continue;
                 string flow = b.Variant["flow"];
-                kindOf[b.Id] = (byte)(flow == "still" ? 1 : flow == "d" ? 2 : flow == null ? 0 : 3);
+                kindOf[b.Id] = (byte)(flow == "still" ? KindStill : flow == "d" ? KindFalling : flow == null ? 0 : KindDirectional);
                 if (b.Variant["height"] == null) continue;
                 var d = world.GetBlock(b.CodeWithParts("d", b.Variant["height"]));
                 if (d != null && d.Id > 0) toFalling[b.Id] = d.Id;
@@ -69,6 +75,10 @@ namespace Hydrology
                 flowOf[b.Id] = (byte)f;
                 (b.FirstCodePart() == "rapidwater" ? rapidSourceByFlow : waterSourceByFlow)[f] = b.Id;
             }
+            for (int rapid = 0; rapid < 2; rapid++)
+                for (int flow = 0; flow <= FlowLabels; flow++)
+                    for (int level = 1; level <= SourceLevel; level++)
+                        flowing[rapid, flow, level] = world.GetBlock(new AssetLocation("game", $"{(rapid == 1 ? "rapid" : "")}water-{(flow < FlowLabels ? Flows[flow] : "d")}-{level}"))?.Id ?? 0;
             foreach (var b in world.Blocks)
             {
                 if (b?.Code == null || b.Code.Domain != "game" || b.FirstCodePart() != "water") continue;
@@ -79,15 +89,45 @@ namespace Hydrology
             }
         }
 
-        /// <summary>Vanilla water, salt water or rapid water (rapid water's liquid code is "water").</summary>
+        /// <summary>The world closes: its blocks hold on to the whole server.</summary>
+        internal static void Forget()
+        {
+            WaterSource = SaltSource = RapidSource = null;
+            blockOf = new Block[0];
+        }
+
+        const string BarrierMethod = nameof(Block.GetLiquidBarrierHeightOnSide);
+
+        /// <summary><see cref="BarrierAsk"/> for a block to be asked each time: its sides differ, or a class or behaviour of its own answers (doors,
+        /// chiseled blocks), which may depend on the place.</summary>
+        static byte BarrierKind(Block b)
+        {
+            if (b.GetType().GetMethod(BarrierMethod, new[] { typeof(BlockFacing), typeof(BlockPos) })?.DeclaringType != typeof(Block)) return BarrierAsk;
+            foreach (var beh in b.BlockBehaviors)
+                if (beh.GetType().GetMethod(BarrierMethod, new[] { typeof(BlockFacing), typeof(BlockPos), typeof(EnumHandling).MakeByRefType() })?.DeclaringType != typeof(BlockBehavior)) return BarrierAsk;
+            var origin = new BlockPos(0);
+            int tight = 0;
+            foreach (var face in BlockFacing.ALLFACES) if (b.GetLiquidBarrierHeightOnSide(face, origin) >= 1f) tight++;
+            return tight == 0 ? BarrierNone : tight == BlockFacing.ALLFACES.Length ? BarrierFull : BarrierAsk;
+        }
+
+        /// <summary>No liquid passes this side of the block.</summary>
+        public static bool Tight(Block b, BlockFacing face, BlockPos pos)
+        {
+            var t = barrierOf;
+            int kind = b.Id >= t.Length ? BarrierAsk : t[b.Id] != 0 ? t[b.Id] : t[b.Id] = BarrierKind(b);
+            return kind == BarrierFull || (kind == BarrierAsk && b.GetLiquidBarrierHeightOnSide(face, pos) >= 1f);
+        }
+
+        internal static Block BlockOf(IBlockAccessor ba, int id) => id < blockOf.Length && blockOf[id] is { } b ? b : ba.GetBlock(id);
+
         public static bool Handles(Block b)
         {
             if (b == null || b.Id == 0) return false;
             var t = handledOf;
-            return b.Id < t.Length && t[b.Id] != 0 ? t[b.Id] >= 2 : HandlesByCode(b);
+            return b.Id < t.Length && t[b.Id] != 0 ? t[b.Id] >= HandledSalt : HandlesByCode(b);
         }
 
-        /// <summary>The test itself, by the block's code (before <see cref="Init"/>, and to build its table).</summary>
         static bool HandlesByCode(Block b)
         {
             if (b == null || b.Id == 0 || b.Code?.Domain != "game" || !b.IsLiquid()) return false;
@@ -95,8 +135,6 @@ namespace Hydrology
             return first == "water" || first == "saltwater" || first == "rapidwater";
         }
 
-        /// <summary>A cell water of <paramref name="liquid"/> may stand in: open, and empty or flowing water of that liquid
-        /// (Fable's pass, R3: shared by a drain's step and a river pool's plan and step).</summary>
         public static bool CanTake(IBlockAccessor ba, BlockPos p, Block liquid)
         {
             if (!Open(ba, p)) return false;
@@ -104,54 +142,48 @@ namespace Hydrology
             return f.Id == 0 || (Same(f, liquid) && !IsSource(f));
         }
 
-        /// <summary>Fresh water, ordinary or rapid. Only fresh water makes rapids: vanilla has no salt rapid water.</summary>
         public static bool IsFresh(Block b)
         {
             if (b == null || b.Id == 0) return false;
             var t = handledOf;
-            return b.Id < t.Length && t[b.Id] != 0 ? t[b.Id] == 3 : HandlesByCode(b) && b.LiquidCode == "water";
+            return b.Id < t.Length && t[b.Id] != 0 ? t[b.Id] == HandledFresh : HandlesByCode(b) && b.LiquidCode == "water";
         }
 
-        /// <summary>Vanilla salt water (Fable's pass, R5).</summary>
         public static bool IsSalt(Block b)
         {
             if (b == null || b.Id == 0) return false;
             var t = handledOf;
-            return b.Id < t.Length && t[b.Id] != 0 ? t[b.Id] == 2 : HandlesByCode(b) && b.LiquidCode == "saltwater";
+            return b.Id < t.Length && t[b.Id] != 0 ? t[b.Id] == HandledSalt : HandlesByCode(b) && b.LiquidCode == "saltwater";
         }
 
-        /// <summary>The still source of a handled liquid's kind: salt water's for salt water, ordinary water's otherwise.</summary>
         public static Block SourceOf(Block b) => IsSalt(b) ? SaltSource : WaterSource;
 
         public static bool IsRapid(Block b) => b.Id < toWater.Length && toWater[b.Id] != 0;
 
-        /// <summary>The falling ("d") variant of a handled liquid block id, of the same liquid and height; 0 if none.</summary>
         public static int FallingOf(int id) => id > 0 && id < toFalling.Length ? toFalling[id] : 0;
 
         public static bool IsSource(Block b) => b.LiquidLevel == SourceLevel;
 
-        /// <summary>A handled liquid labelled still (its flow variant "still").</summary>
-        public static bool IsStill(Block b) => b.Id < kindOf.Length && kindOf[b.Id] == 1;
+        public static bool IsStill(Block b) => b.Id < kindOf.Length && kindOf[b.Id] == KindStill;
 
-        /// <summary>A handled liquid labelled falling (its flow variant "d").</summary>
-        public static bool IsFalling(Block b) => b.Id < kindOf.Length && kindOf[b.Id] == 2;
+        public static bool IsFalling(Block b) => b.Id < kindOf.Length && kindOf[b.Id] == KindFalling;
 
-        /// <summary>A fresh-water source's flow label, 0..7 for n, ne, e, se, s, sw, w, nw (rapidwater-s-7: 4); -1 for still,
-        /// falling or not a fresh source (0.1.10).</summary>
         public static int FlowLabel(Block b) => (b.Id < flowOf.Length ? flowOf[b.Id] : 0) - 1;
 
-        /// <summary>The fresh-water source of the kind of <paramref name="kind"/> (ordinary or rapid) labelled with flow
-        /// <paramref name="flow"/> (0..7, n to nw); <paramref name="kind"/>'s own id if there is none.</summary>
         public static int SourceWithFlow(Block kind, int flow)
         {
-            int id = flow < 0 || flow > 7 ? 0 : (IsRapid(kind) ? rapidSourceByFlow : waterSourceByFlow)[flow + 1];
+            int id = flow < 0 || flow >= FlowLabels ? 0 : (IsRapid(kind) ? rapidSourceByFlow : waterSourceByFlow)[flow + 1];
             return id != 0 ? id : kind.Id;
         }
 
+        /// <summary>Flowing fresh water; flow 0..7 from north by east, below 0 falling. 0: the game has no such block.</summary>
+        public static int Flowing(int flow, int level, bool rapid) => flowing[rapid ? 1 : 0, flow < 0 ? FlowLabels : flow, level];
+
+        /// <summary>Writes a fluid block without waking anything: for water that stays as it is written.</summary>
+        public static void Place(IWorldAccessor world, BlockPos pos, int blockId) => world.BlockAccessor.SetBlock(blockId, pos, BlockLayersAccess.Fluid);
+
         public static bool Same(Block a, Block b) => a.IsLiquid() && b.IsLiquid() && a.LiquidCode == b.LiquidCode;
 
-        /// <summary>The same flow and height as ordinary water (rapid = false) or rapid water (rapid = true); the block itself
-        /// when it already is that kind or has no counterpart.</summary>
         public static int Counterpart(Block b, bool rapid)
         {
             if (b.Id >= toRapid.Length) return b.Id;
@@ -161,75 +193,84 @@ namespace Hydrology
 
         public static Block Fluid(IBlockAccessor ba, BlockPos p) => ba.GetBlock(p, BlockLayersAccess.Fluid);
 
-        // Scratch positions for the hot paths (labels, feed checks, survival, fills): reused instead of a new BlockPos per
-        // call, one set per thread. Each rule takes the ones it names; none holds one across a call that takes the same
-        // (GroundBelow keeps its own). Set(p) copies the coordinates only, so the dimension is copied too (Codex review, 0.1.7).
+        // scratch positions for the hot paths, one set per thread; none is held across a call that takes the same one.
+        // Set(p) copies the coordinates only, so the dimension is copied too.
         [System.ThreadStatic] static BlockPos below, above, side, side2, ground;
 
-        /// <summary>The cell under <paramref name="p"/>, in a reused position.</summary>
         public static BlockPos Below(BlockPos p) { var s = below ??= new BlockPos(0); s.Set(p); s.dimension = p.dimension; return s.Down(); }
-        /// <summary>The cell above <paramref name="p"/>, in a reused position.</summary>
         public static BlockPos Above(BlockPos p) { var s = above ??= new BlockPos(0); s.Set(p); s.dimension = p.dimension; return s.Up(); }
-        /// <summary>A reused position for a loop over a cell's sides.</summary>
         public static BlockPos Side(BlockPos p) { var s = side ??= new BlockPos(0); s.Set(p); s.dimension = p.dimension; return s; }
-        /// <summary>A second reused position for a loop over sides (H2's refill and vessels cases).</summary>
         public static BlockPos Side2(BlockPos p) { var s = side2 ??= new BlockPos(0); s.Set(p); s.dimension = p.dimension; return s; }
 
         /// <summary>
-        /// The block that holds water in or out at <paramref name="p"/>, as vanilla reads floors (GetMostSolidBlock): lake ice
-        /// in the fluid layer, else the solid blocks layer. Where the fluid layer holds a liquid this is the solid blocks
-        /// layer. 0.6.2: ice used to read as air, so a source on a frozen pond drained (H7) and water spreading over ice was
-        /// labelled falling and lowered and spread again for ever.
+        /// The block that holds water in or out, as vanilla reads floors (GetMostSolidBlock): lake ice in the fluid layer, else
+        /// the solid blocks layer. Ice must not read as air, or a source on a frozen pond drains (H7) and water over ice loops.
         /// </summary>
         public static Block Solid(IBlockAccessor ba, BlockPos p) => ba.GetBlock(p, BlockLayersAccess.MostSolid);
 
+        /// <summary>Soil, sand or gravel as it lies (decision 0012). Built earth of the same material (rammed earth, mud brick,
+        /// cob, stone paths) holds.</summary>
+        public static bool Loose(Block b) =>
+            b.BlockMaterial is EnumBlockMaterial.Soil or EnumBlockMaterial.Sand or EnumBlockMaterial.Gravel
+            && !System.Array.Exists(BuiltEarth, s => b.Code?.Path.StartsWith(s, System.StringComparison.Ordinal) == true);
+
+        static readonly string[] BuiltEarth = { "rammed", "mudbrick", "cob", "stonepath", "peatbrick" };
+
+        /// <summary>Water takes the block away: no drops, the game's own break otherwise.</summary>
+        public static void WashAway(IWorldAccessor world, BlockPos p) => world.BlockAccessor.BreakBlock(p, null, 0f);
+
+        /// <summary>The solid blocks layer only: the block a player placed, never ice in the fluid layer.</summary>
+        public static Block Placed(IBlockAccessor ba, BlockPos p) => ba.GetBlock(p, BlockLayersAccess.SolidBlocks);
+
         /// <summary>
-        /// A cell liquid can be in: no solid block, one liquids replace (land plants), as vanilla's downward paths test, or a
-        /// plant block liquid passes through up and down that already holds liquid (a water plant: seaweed, reeds; 0.1.5,
-        /// replaceable 3000, below vanilla's threshold). Vanilla's world generation puts water plants into Earth's pools
-        /// after the water; read as solid, a plant under a ramp hid the drop beyond it from H4's window and turned a chute
-        /// ordinary (Earth 0.16.10 at the Congo, server test with seaweed under a chute's ramps).
+        /// A cell liquid can be in: no solid block, one liquids replace, or a water plant (seaweed, reeds) that already holds
+        /// liquid. World generation puts plants into Earth's pools after the water; read as solid, a plant under a ramp hid the
+        /// drop beyond it from H4 and turned a chute ordinary.
         /// </summary>
         public static bool Open(IBlockAccessor ba, BlockPos p)
         {
             var s = Solid(ba, p);
-            if (s.Id == 0 || s.Replaceable >= BlockBehaviorFiniteSpreadingLiquid.ReplacableThreshold) return true;
-            // only plants: other blocks that hold water (clutter, chiseled blocks) stay solid, as vanilla treats them (a
-            // rivulet over waterlogged clutter looped when they counted as open, server test 0.1.5)
-            return s.BlockMaterial == EnumBlockMaterial.Plant && Fluid(ba, p).IsLiquid()
-                && s.GetLiquidBarrierHeightOnSide(BlockFacing.UP, p) < 1f
-                && s.GetLiquidBarrierHeightOnSide(BlockFacing.DOWN, p) < 1f;
+            if (Replaced(s)) return true;
+            // only plants: other blocks that hold water (clutter, chiseled blocks) stay solid as vanilla treats them (a rivulet
+            // over waterlogged clutter looped when they counted as open)
+            return s.BlockMaterial == EnumBlockMaterial.Plant && Fluid(ba, p).IsLiquid() && Floods(s, p);
         }
 
-        /// <summary>The chunk holding <paramref name="p"/> is loaded (an unloaded chunk reads as air).</summary>
+        /// <summary>A blocked river's water goes in here: also among dry plants (reeds, ferns, flowers), as the game's own water does.
+        /// They stay and stand in it.</summary>
+        public static bool Floods(Block solid, BlockPos p) => Replaced(solid) || (solid.BlockMaterial == EnumBlockMaterial.Plant
+            && solid.GetLiquidBarrierHeightOnSide(BlockFacing.UP, p) < 1f && solid.GetLiquidBarrierHeightOnSide(BlockFacing.DOWN, p) < 1f);
+
+        public static bool CanFlood(IBlockAccessor ba, BlockPos p, Block liquid = null)
+        {
+            if (!Floods(Solid(ba, p), p)) return false;
+            var f = Fluid(ba, p);
+            return f.Id == 0 || (Same(f, liquid ?? WaterSource) && !IsSource(f));
+        }
+
+        /// <summary>Air, or a block liquids replace.</summary>
+        internal static bool Replaced(Block s) => s.Id == 0 || s.Replaceable >= BlockBehaviorFiniteSpreadingLiquid.ReplacableThreshold;
+
         public static bool Loaded(IBlockAccessor ba, BlockPos p) => ba.GetChunkAtBlockPos(p) != null;
 
-        /// <summary>The block under <paramref name="p"/> holds liquid up (solid ground).</summary>
         public static bool GroundBelow(IBlockAccessor ba, BlockPos p)
         {
             var below = ground ??= new BlockPos(0);
             below.Set(p);
             below.dimension = p.dimension;
             below.Down();
-            return Solid(ba, below).GetLiquidBarrierHeightOnSide(BlockFacing.UP, below) >= 1f;
+            return Tight(Solid(ba, below), BlockFacing.UP, below);
         }
 
-        /// <summary>Liquid can pass from <paramref name="p"/> to its neighbour on <paramref name="face"/> (no wall on either side).</summary>
         public static bool Passes(IBlockAccessor ba, BlockPos p, BlockPos n, BlockFacing face) => Passes(ba, Solid(ba, p), p, n, face);
 
-        /// <summary><see cref="Passes(IBlockAccessor, BlockPos, BlockPos, BlockFacing)"/> with <paramref name="p"/>'s solid
-        /// block read once by the caller for all its faces (Fable's pass, F13: a third fewer reads in the largest searches).</summary>
         public static bool Passes(IBlockAccessor ba, Block pSolid, BlockPos p, BlockPos n, BlockFacing face)
         {
-            return pSolid.GetLiquidBarrierHeightOnSide(face, p) < 1f
-                && Solid(ba, n).GetLiquidBarrierHeightOnSide(face.Opposite, n) < 1f;
+            return !Tight(pSolid, face, p) && !Tight(Solid(ba, n), face.Opposite, n);
         }
 
-        /// <summary>
-        /// Writes a fluid block and wakes it, and unless <paramref name="neighbours"/> is false its neighbours, the vanilla
-        /// way (a delayed update each), so a changed cell spreads on by itself. It lowers a source only for H7's survival
-        /// rule (a source with nothing under it); H1 keeps every other source.
-        /// </summary>
+        /// <summary>Writes a fluid block and wakes it and (unless <paramref name="neighbours"/> is false) its neighbours, the
+        /// vanilla way, so a changed cell spreads on by itself.</summary>
         public static void SetAndWake(IWorldAccessor world, BlockPos pos, int blockId, bool neighbours = true)
         {
             pos = pos.Copy(); // callers reuse their positions; the scheduled update keeps this one
@@ -237,5 +278,8 @@ namespace Hydrology
             world.GetBlock(blockId).OnNeighbourBlockChange(world, pos, pos);
             if (neighbours) world.BlockAccessor.TriggerNeighbourBlockUpdate(pos);
         }
+
+        /// <summary>Empties the fluid layer, also under a solid block, and wakes the neighbours.</summary>
+        public static void Clear(IWorldAccessor world, BlockPos pos) => SetAndWake(world, pos, 0);
     }
 }

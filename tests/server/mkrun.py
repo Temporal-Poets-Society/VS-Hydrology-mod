@@ -11,6 +11,10 @@
 # WA_PLAN_AREA=<half-width>: every plan's square of fluids at the end (area-plans.json).
 # WA_PLAYER_BREAKS=1: every lab break also runs Hydrology's pond release, as a player's break does (rc.8; lab_pond always).
 # FAKE_QUERY=1 adds tests/server/fakeriverquery (Earth's river query, version 1, over the labs' QueryRiver areas).
+#   FAKE_NOT_READY_MS=<ms>: its RiverAt answers "not ready" for that long after the server starts.
+# WA_RELOAD=<a run's wateraudit\plan.json> (with REUSE_SAVE): no scenarios; that run's labs keep their chunks loaded and
+#   their fake river regions, and are profiled at the dump times (wateraudit's ReloadPlans).
+# Every run writes wateraudit/drains-loaded.bin (Hydrology's drains save as the world loaded it) and drains-end.bin.
 # WORLD_ATTRS='{"hydrologyFillVessels": true}' adds world-config attributes (as Earth 0.16.8 sets on its worlds).
 # WA_BEDSCAN='[[lat,lon,half],...]' (Earth worlds; HY-0004): probe mode that lists every fresh-water cell with open
 #   air under it, or beside it below the ground (a cave opening under or beside river water), to wateraudit/bedscan.json;
@@ -30,6 +34,8 @@
 #   first: deleting the run dir recursively by other means may follow the junction into the player's heights.
 # EXTRA_MODS=<zips or mod folders, separated by os.pathsep>: also loaded (Sea, Earth 1.0's data packs).
 # The run dir must be absolute: the server runs with the game folder as its working directory.
+# GAME=<game folder> runs that install (default %APPDATA%\Vintagestory-1.23.0-pre.5). GAME_TAG=<tag> takes the helpers from
+#   <helper>/bin/<tag>/mod, as tests/server/build.ps1 -Game <folder> -Tag <tag> builds them (default <helper>/bin/mod).
 import json, sys, os, re, shutil, subprocess, zipfile, glob
 
 def is_link(path):
@@ -53,7 +59,16 @@ if len(sys.argv) == 3 and sys.argv[1] == "--remove":
 run, world, mode, port = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 here = os.path.dirname(os.path.abspath(__file__))
 project = os.path.abspath(os.path.join(here, "..", ".."))
-game = os.path.join(os.environ["APPDATA"], "Vintagestory")
+game = os.environ.get("GAME") or os.path.join(os.environ["APPDATA"], "Vintagestory-1.23.0-pre.5")
+assert os.path.exists(os.path.join(game, "VintagestoryServer.exe")), "no VintagestoryServer.exe in " + game
+print("Game:", game)
+
+def helper_bin(name):
+    """A helper mod's build for this run's game (GAME_TAG), which must exist."""
+    tag = os.environ.get("GAME_TAG")
+    path = os.path.join(here, name, "bin", tag, "mod") if tag else os.path.join(here, name, "bin", "mod")
+    assert os.path.isdir(path), "helper not built: " + path
+    return path
 player_data = os.path.join(os.environ["APPDATA"], "VintagestoryData")
 
 def version_key(path):
@@ -87,19 +102,20 @@ def read_package_file(package, name):
 for d in ("Mods", "ModConfig", "Saves"): os.makedirs(os.path.join(run, d))
 # HELPER=reverttest: the minimal revert test (tests/server/reverttest) instead of the water audit (mode control: no Hydrology)
 helper = os.environ.get("HELPER", "wateraudit")
-shutil.copytree(os.path.join(here, helper, "bin", "mod"), os.path.join(run, "Mods", helper))
+shutil.copytree(helper_bin(helper), os.path.join(run, "Mods", helper))
 if os.environ.get("FAKE_QUERY"):
     # Earth's river query without Earth (never beside Earth: same mod system name)
     assert world != "earth", "FAKE_QUERY is for vanilla worlds only"
-    shutil.copytree(os.path.join(here, "fakeriverquery", "bin", "mod"), os.path.join(run, "Mods", "fakeriverquery"))
-    json.dump({"Version": int(os.environ["FAKE_QUERY"])}, open(os.path.join(run, "ModConfig", "fakeriverquery.json"), "w"))
+    shutil.copytree(helper_bin("fakeriverquery"), os.path.join(run, "Mods", "fakeriverquery"))
+    json.dump({"Version": int(os.environ["FAKE_QUERY"]), "NotReadyMs": int(os.environ.get("FAKE_NOT_READY_MS", "0"))},
+              open(os.path.join(run, "ModConfig", "fakeriverquery.json"), "w"))
 if mode == "hydro":
     # HYDRO_MOD: another Hydrology mod folder (an older build, for bisecting)
     shutil.copytree(os.environ.get("HYDRO_MOD") or os.path.join(project, "bin", "Debug", "mod"), os.path.join(run, "Mods", "hydrology"))
 fake_cw = os.environ.get("FAKE_CW")
 if world == "earth" and fake_cw:
     # Cylinder World's geometry without its runtime (tests/server/fakecylinder), from a real run's wateraudit/cylinder.json
-    shutil.copytree(os.path.join(here, "fakecylinder", "bin", "mod"), os.path.join(run, "Mods", "fakecylinder"))
+    shutil.copytree(helper_bin("fakecylinder"), os.path.join(run, "Mods", "fakecylinder"))
     shutil.copy(fake_cw, os.path.join(run, "ModConfig", "fakecylinder.json"))
 if world == "earth":
     for z in ((earth_zip,) if fake_cw else (earth_zip, cworld_zip)):
@@ -116,6 +132,10 @@ if os.environ.get("WA_VESSELS_ATTR"): ac["SetVesselsAttr"] = True
 if os.environ.get("WA_WAKEALL"): ac["WakeAllSec"] = int(os.environ["WA_WAKEALL"])
 if os.environ.get("WA_PROBE"): ac["Probe"] = json.loads(os.environ["WA_PROBE"])
 if os.environ.get("WA_AREA"): ac["ProbeArea"] = json.loads(os.environ["WA_AREA"])
+if os.environ.get("WA_REBUILD"): ac["Rebuild"] = json.loads(os.environ["WA_REBUILD"])  # HY-0068, with REUSE_SAVE: a standing dam broken and built again
+if os.environ.get("WA_MANY_DAMS"): ac["ManyDams"] = json.loads(os.environ["WA_MANY_DAMS"])  # HY-0067: [[lat, lon], ...] dammed, then opened
+if os.environ.get("WA_DAMS_BOMB"): ac["ManyDamsBomb"] = True  # HY-0071: by the game's explosions, not by a player's breaks
+if os.environ.get("WA_LAND_MEMORY"): ac["LandMemory"] = json.loads(os.environ["WA_LAND_MEMORY"])  # HY-0067: [lat, lon, columns] weighed, then let go
 if os.environ.get("WA_WAKE_AREA"): ac["WakeProbeAreaSec"] = int(os.environ["WA_WAKE_AREA"])
 if os.environ.get("WA_POKE"): ac["ProbePoke"] = json.loads(os.environ["WA_POKE"])  # with WA_WAKE_AREA: [x, y, z] poked instead
 if os.environ.get("WA_SHAPE_RADIUS"): ac["ShapeRadius"] = int(os.environ["WA_SHAPE_RADIUS"])
@@ -125,6 +145,7 @@ if os.environ.get("WA_DUMPS"): ac["DumpAtSec"] = [int(v) for v in os.environ["WA
 if os.environ.get("WA_BEDSCAN"): ac["BedScan"] = json.loads(os.environ["WA_BEDSCAN"])
 if os.environ.get("WA_BEDSCAN_WAKE"): ac["BedScanWakeSec"] = int(os.environ["WA_BEDSCAN_WAKE"])
 if os.environ.get("WA_BEDSCAN_CAVES"): ac["BedScanCaves"] = True
+if os.environ.get("WA_RELOAD"): ac["ReloadPlans"] = os.environ["WA_RELOAD"]; ac["Scenarios"] = []
 json.dump(ac, open(os.path.join(run, "ModConfig", "wateraudit.json"), "w"), indent=2)
 if os.environ.get("HYDRO_CONFIG"): open(os.path.join(run, "ModConfig", "hydrology.json"), "w").write(os.environ["HYDRO_CONFIG"])
 d = json.load(open(os.path.join(here, "serverconfig-template.json"), encoding="utf-8-sig"))
@@ -141,7 +162,9 @@ if world == "earth":
         wc["PlayStyle"] = style
         wc["WorldConfiguration"] = dict(match[0].get("worldConfig", {}))
         wc["WorldConfiguration"].update({"worldEdge": "blocked", "gameMode": "survival"})
-        wc["MapSizeY"] = int(os.environ.get("MAP_HEIGHT") or wc["WorldConfiguration"].get("earthWorldHeight", 384))
+        wc["MapSizeY"] = int(os.environ.get("MAP_HEIGHT") or wc["WorldConfiguration"].get("earthWorldHeight")
+            # from Earth 2.3.0-rc.16 on a play style names no height: the one that fits its size
+            or {"25": 512, "10": 1024, "5": 1024}.get(str(wc["WorldConfiguration"].get("earthWorldSize")), 384))
         if "MAP_HEIGHT" in os.environ: wc["WorldConfiguration"]["earthWorldHeight"] = wc["MapSizeY"]
     else:
         assert not styles, "the Earth package has no play style " + style + ": " + ", ".join(p.get("code", "?") for p in styles)
@@ -166,6 +189,8 @@ else:
     wc["WorldType"] = "standard"; wc["PlayStyle"] = "surviveandbuild"
     wc["WorldConfiguration"] = {"worldWidth": "1024000", "worldLength": "1024000", "gameMode": "survival"}
 if os.environ.get("PLAY_STYLE"): wc["PlayStyle"] = os.environ["PLAY_STYLE"]
+# game 1.23.0-pre.5 reads a new world's height from here only, pre.4 from MapSizeY only (SU-0024)
+wc["WorldConfiguration"].setdefault("worldHeight", str(wc["MapSizeY"]))
 if os.environ.get("WORLD_ATTRS"): wc["WorldConfiguration"].update(json.loads(os.environ["WORLD_ATTRS"]))
 if os.environ.get("REVERT_CFG"): open(os.path.join(run, "ModConfig", "reverttest.json"), "w").write(os.environ["REVERT_CFG"])
 if os.environ.get("MAGIC"):

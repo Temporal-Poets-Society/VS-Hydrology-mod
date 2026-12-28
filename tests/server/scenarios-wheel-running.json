@@ -1,0 +1,8 @@
+[
+  {"Name": "chute_first", "Kind": "lab_chute", "RapidWater": true, "Wheel": true, "Spacing": 3, "QueryRiver": "lab", "QueryRapids": true, "QuerySlope": 0.02, "QueryDischarge": 1000, "Offset": [480, 0]},
+  {"Name": "chute_running", "Kind": "lab_chute", "RapidWater": true, "Wheel": true, "WheelAtSec": 30, "Spacing": 3, "QueryRiver": "lab", "QueryRapids": true, "QuerySlope": 0.02, "QueryDischarge": 1000, "Offset": [480, 80]},
+  {"Name": "drop2_first", "Kind": "lab_drop", "Drop": 2, "Wheel": true, "Offset": [560, 0]},
+  {"Name": "drop2_running", "Kind": "lab_drop", "Drop": 2, "Wheel": true, "WheelAtSec": 30, "Offset": [560, 80]},
+  {"Name": "drop3_first", "Kind": "lab_drop", "Drop": 3, "Wheel": true, "Offset": [640, 0]},
+  {"Name": "drop3_running", "Kind": "lab_drop", "Drop": 3, "Wheel": true, "WheelAtSec": 30, "Offset": [640, 80]}
+]

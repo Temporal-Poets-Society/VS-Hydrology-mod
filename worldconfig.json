@@ -1,6 +1,6 @@
 {
   "playStyles": [],
   "worldConfigAttributes": [
-    {"category": "earth", "code": "hydrologyFlooding", "dataType": "bool", "default": "true", "onlyDuringWorldCreate": false}
+    {"category": "survivalchallenges", "code": "hydrologyFlooding", "dataType": "bool", "default": "true", "onlyDuringWorldCreate": false}
   ]
 }

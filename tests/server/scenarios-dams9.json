@@ -1,0 +1,11 @@
+[
+  {"Name": "dam9_1", "Kind": "lab_reach", "Order": "dam", "Width": 2, "Drop": 3, "DamHeight": 2, "PoolDepth": 3, "PondSize": 7, "UpperLength": 3, "Length": 30, "RiverFilled": true, "QueryRiver": "lab", "QueryDischarge": 30, "Offset": [0, 0]},
+  {"Name": "dam9_2", "Kind": "lab_reach", "Order": "dam", "Width": 2, "Drop": 3, "DamHeight": 2, "PoolDepth": 3, "PondSize": 7, "UpperLength": 3, "Length": 30, "RiverFilled": true, "QueryRiver": "lab", "QueryDischarge": 30, "Offset": [100, 0]},
+  {"Name": "dam9_3", "Kind": "lab_reach", "Order": "dam", "Width": 2, "Drop": 3, "DamHeight": 2, "PoolDepth": 3, "PondSize": 7, "UpperLength": 3, "Length": 30, "RiverFilled": true, "QueryRiver": "lab", "QueryDischarge": 30, "Offset": [200, 0]},
+  {"Name": "dam9_4", "Kind": "lab_reach", "Order": "dam", "Width": 2, "Drop": 3, "DamHeight": 2, "PoolDepth": 3, "PondSize": 7, "UpperLength": 3, "Length": 30, "RiverFilled": true, "QueryRiver": "lab", "QueryDischarge": 30, "Offset": [0, 100]},
+  {"Name": "dam9_5", "Kind": "lab_reach", "Order": "dam", "Width": 2, "Drop": 3, "DamHeight": 2, "PoolDepth": 3, "PondSize": 7, "UpperLength": 3, "Length": 30, "RiverFilled": true, "QueryRiver": "lab", "QueryDischarge": 30, "Offset": [100, 100]},
+  {"Name": "dam9_6", "Kind": "lab_reach", "Order": "dam", "Width": 2, "Drop": 3, "DamHeight": 2, "PoolDepth": 3, "PondSize": 7, "UpperLength": 3, "Length": 30, "RiverFilled": true, "QueryRiver": "lab", "QueryDischarge": 30, "Offset": [200, 100]},
+  {"Name": "dam9_7", "Kind": "lab_reach", "Order": "dam", "Width": 2, "Drop": 3, "DamHeight": 2, "PoolDepth": 3, "PondSize": 7, "UpperLength": 3, "Length": 30, "RiverFilled": true, "QueryRiver": "lab", "QueryDischarge": 30, "Offset": [0, 200]},
+  {"Name": "dam9_8", "Kind": "lab_reach", "Order": "dam", "Width": 2, "Drop": 3, "DamHeight": 2, "PoolDepth": 3, "PondSize": 7, "UpperLength": 3, "Length": 30, "RiverFilled": true, "QueryRiver": "lab", "QueryDischarge": 30, "Offset": [100, 200]},
+  {"Name": "dam9_9", "Kind": "lab_reach", "Order": "dam", "Width": 2, "Drop": 3, "DamHeight": 2, "PoolDepth": 3, "PondSize": 7, "UpperLength": 3, "Length": 30, "RiverFilled": true, "QueryRiver": "lab", "QueryDischarge": 30, "Offset": [200, 200]}
+]

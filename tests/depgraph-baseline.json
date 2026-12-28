@@ -1,0 +1,8 @@
+{
+  "comment": "K3 reference numbers (tools/Run-DepGraph.ps1), measured on R5 after the gate review fixes with Earth's tools/DepGraph at ec05cfd4.",
+  "TypesOver800": 0,
+  "LargestCycleTypes": 6,
+  "LargestCycleLines": 1782,
+  "Edges": 139,
+  "LinesInTypes": 4717
+}

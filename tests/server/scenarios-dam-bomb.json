@@ -1,0 +1,6 @@
+[
+  {"Name": "dam_broken", "Kind": "lab_reach", "Order": "dam", "Width": 2, "Drop": 3, "DamHeight": 4, "PoolDepth": 3, "PondSize": 7, "UpperLength": 3, "Length": 60, "RiverFilled": true, "Outlet": true, "QueryRiver": "reach", "QueryDischarge": 30, "DamOpenSec": 160, "DamOpenAll": true, "Offset": [0, 0]},
+  {"Name": "dam_bombed", "Kind": "lab_reach", "Order": "dam", "Width": 2, "Drop": 3, "DamHeight": 4, "PoolDepth": 3, "PondSize": 7, "UpperLength": 3, "Length": 60, "RiverFilled": true, "Outlet": true, "QueryRiver": "reach", "QueryDischarge": 30, "DamOpenSec": 160, "DamBomb": true, "Offset": [150, 0]},
+  {"Name": "dam_kept", "Kind": "lab_reach", "Order": "dam", "Width": 2, "Drop": 3, "DamHeight": 4, "PoolDepth": 3, "PondSize": 7, "UpperLength": 3, "Length": 60, "RiverFilled": true, "Outlet": true, "QueryRiver": "reach", "QueryDischarge": 30, "DamOpenSec": 0, "Offset": [300, 0]},
+  {"Name": "dam_bombed_soon", "Kind": "lab_reach", "Order": "dam", "Width": 2, "Drop": 3, "DamHeight": 4, "PoolDepth": 3, "PondSize": 7, "UpperLength": 3, "Length": 60, "RiverFilled": true, "Outlet": true, "QueryRiver": "reach", "QueryDischarge": 30, "DamOpenSec": 75, "DamBomb": true, "Offset": [450, 0]}
+]

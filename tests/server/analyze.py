@@ -1,5 +1,6 @@
 # Compares the wateraudit results of several runs: analyze.py <runs dir> [run ...] -> summary.json + analysis.txt (also printed)
-# Each run dir holds wateraudit/{world,plan,profiles,wheels,lag,stats}.json, written by the wateraudit helper.
+# Each run dir holds wateraudit/{world,plan,profiles,wheels,lag,stats}.json, written by the wateraudit helper, and
+# wheelcells.json and places.json from P4 on.
 import json, os, sys
 from collections import defaultdict
 
@@ -12,7 +13,10 @@ def load(run, f, default=None):
     return json.load(open(p)) if os.path.exists(p) else default
 
 
-data = {n: {f[:-5]: load(n, f, {}) for f in ("world.json", "plan.json", "profiles.json", "wheels.json", "lag.json", "stats.json")} for n in names}
+COUNTERS = ("changes", "flips", "updates", "touches", "converted", "filled")
+
+
+data = {n: {f[:-5]: load(n, f, {}) for f in ("world.json", "plan.json", "profiles.json", "wheels.json", "lag.json", "stats.json", "wheelcells.json", "places.json")} for n in names}
 out = []
 p = out.append
 
@@ -63,6 +67,37 @@ for n, d in data.items():
         p(f"  {n} {wname}: turning in {turning} of {len(rs)} samples; " +
           " ".join(f"{r['t']}s:{r.get('flowRate', 0):.2f}/{r.get('sources', 0)}" for r in rs[:6]) + (" ..." if len(rs) > 6 else "") +
           f" last {rs[-1]['t']}s:{rs[-1].get('flowRate', 0):.2f}/{rs[-1].get('sources', 0)}")
+
+# P4: per-cell counters around each wheel (fluid block changes, water/rapid flips, vanilla liquid updates, the wheel's
+# ReplaceRapidWater calls and the cells its CheckWater converted or filled), the totals over time with flowRate, and the busiest cells
+p("")
+p("--- wheel cells: t flowRate changes/flips/updates/touches/converted/filled (cumulative), every 30 s; busiest cells by flips")
+for n, d in data.items():
+    wc = d["wheelcells"]
+    if not wc: continue
+    by = defaultdict(list)
+    for r in wc.get("series", []): by[r["name"]].append(r)
+    for wname, rs in by.items():
+        turning = [r["flowRate"] for r in rs if r.get("flowRate", 0) > 0]
+        p(f"  {n} {wname}: turning in {len(turning)} of {len(rs)} s, mean flowRate {sum(turning) / len(turning) if turning else 0:.2f}; " +
+          " ".join(f"{r['t']}s:{r.get('flowRate', 0):.2f}:" + "/".join(str(r.get(c, 0)) for c in COUNTERS) for r in rs if r["t"] % 30 == 0 or r is rs[-1]))
+        cells = sorted(wc.get("cells", {}).get(wname, []), key=lambda c: (-c.get("flips", 0), -c.get("changes", 0)))
+        if cells:
+            p("    cells (dx,dy,dz changes/flips/updates/touches/converted/filled end): " + "; ".join(
+                f"{c['dx']},{c['dy']},{c['dz']} " + "/".join(str(c.get(k, 0)) for k in COUNTERS) + f" {c.get('fluid')}" for c in cells[:8]))
+
+# P4: blocks placed on a lab's source (G3: does a rapidwater-*-7 source stay under a placed solid?)
+p("")
+p("--- blocks placed on sources: before -> at once / 1 s / 5 s / end")
+for n, d in data.items():
+    pl = d["places"]
+    if not pl: continue
+    for r in pl.get("onSource", []):
+        kept = "KEPT" if r.get("after", "none") != "none" else "cleared"
+        p(f"  {n} {r['name']} at {r['t']}s: {r['before']} -> {r.get('after')} / {r.get('after1s')} / {r.get('after5s')} / {r.get('end')} ({kept})")
+    kept = pl.get("fluidKept", [])
+    if kept:
+        p(f"  {n}: {len(kept)} lab placements kept a fluid under the block: " + ", ".join(sorted({k['fluid'] for k in kept})))
 
 # tick time per window
 p("")

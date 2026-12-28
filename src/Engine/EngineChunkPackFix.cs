@@ -5,61 +5,44 @@ using HarmonyLib;
 using Vintagestory.API.Common;
 using Vintagestory.API.Server;
 
-namespace Hydrology.Rules
+namespace Hydrology.Engine
 {
     /// <summary>
-    /// Not a water rule: a workaround for an engine bug that loses block edits (VintageStory-Issues#10177; Hydrology
-    /// docs/upstream/chunk-pack-commit-lost-edits.md). The server packs an idle chunk on its compression thread
-    /// (<c>WorldChunk.Pack</c> fills <c>blocksCompressedTmp</c>) and commits the packed copy later, mostly on the main thread
-    /// (<c>TryCommitPackAndFree</c>; the chunk database thread commits too, and in singleplayer the patch also sees the
-    /// client's chunks, whose refusals the counter includes), which only checks that the chunk has been idle for
-    /// <c>UncompressedChunkTTL</c>. A
-    /// write between the two leaves the pending copy in place, and if the commit comes late (a long compression queue) the
-    /// copy made before the write is installed: the edit is gone, silently, and saved so.
+    /// Not a water rule: a workaround for an engine bug that loses block edits (VintageStory-Issues#10177;
+    /// docs/upstream/chunk-pack-commit-lost-edits.md). The server packs an idle chunk on its compression thread and commits
+    /// the packed copy later, checking only that the chunk has been idle; a write between the two is lost when the commit
+    /// comes late. The patch counts each chunk's writes (MarkModified and ChunkDirty), notes the count and time in
+    /// <c>Pack</c> under the chunk's pack lock, and at <c>TryCommitPackAndFree</c> drops the copy if the count moved or the
+    /// chunk was used since a second before the pack began; the chunk is packed again at a later scan.
     ///
-    /// The patch drops a pending copy at commit if the chunk changed or was used after its pack began:
-    /// - a per-chunk write count goes up on every <c>WorldChunk.MarkModified</c> (the server marks a chunk modified before it
-    ///   raises ChunkDirty, so block writes, bulk commits, exchanges and lighting all count) and on every ChunkDirty event
-    ///   (which adds newly loaded chunks, and still counts block writes if a game no longer has MarkModified);
-    /// - <c>Pack</c>, holding the chunk's own pack lock, notes the count and the time it began;
-    /// - <c>TryCommitPackAndFree</c>, holding the same lock through the commit, drops the copy (and refuses the commit) if
-    ///   the count has moved, or if the chunk was read or written since a second before the pack began (vanilla's
-    ///   lastReadOrWrite; a margin, since writes happen outside the lock). The chunk then stays unpacked and is queued again
-    ///   at a later scan. With no pending copy, or a pack this patch did not see, vanilla's commit runs unchanged.
-    ///
-    /// Not covered (as in vanilla): a write by another thread still under way while the main thread commits, and worldgen
-    /// writing into an already loaded chunk without marking it. Gameplay edits run on the main thread, which also commits.
-    ///
-    /// When it applies (config <c>ChunkPackFix</c>): "auto" (default) on game versions up to 1.22.x, read from the running
-    /// game; "on" on any version; "off" never. The rule is a version cap rather than detecting the game's own fix, which
-    /// cannot be checked reliably from its code shape; the patch is harmless beside a fixed engine (it only drops copies of
-    /// chunks that changed after packing began), so a game that fixes the bug in 1.22.x loses nothing. Missing or changed
-    /// targets: logged once, not patched (<see cref="GamePatches"/>).
+    /// Not covered (as in vanilla): a write by another thread under way while the main thread commits, and worldgen writing
+    /// into a loaded chunk without marking it. "auto" is a version cap rather than detecting the game's fix, which its code
+    /// shape cannot show reliably; the patch is harmless beside a fixed engine.
     /// </summary>
     public static class EngineChunkPackFix
     {
         public const string IssueUrl = "https://github.com/anegostudios/VintageStory-Issues/issues/10177";
         /// <summary>A read or write this long before the pack began still drops its copy (writes happen outside the lock).</summary>
         public const int MarginMs = 1000;
+        /// <summary>"auto" applies the fix through this game version (major.minor): the last one on which the bug is seen
+        /// (1.23.0-pre.5's commit still checks idle time only; G2 tested it on pre.3).</summary>
+        public const string AutoThrough = "1.23";
 
         static AccessTools.FieldRef<object, object> lockRef;
         static AccessTools.FieldRef<object, long> lastReadOrWriteRef;
         static AccessTools.FieldRef<object, byte[]> blocksTmp, lightTmp, lightSatTmp, fluidsTmp;
 
-        /// <summary>Per chunk: the write count (ChunkDirty), and the count and time noted when its last pack began.</summary>
         sealed class Stamp
         {
             public long Writes;
             public long PackWrites;
-            public int PackTick;
+            public long PackTick;
             public bool Packed;
         }
         static readonly ConditionalWeakTable<object, Stamp> stamps = new();
 
         const string Feature = "the chunk pack fix (VintageStory-Issues#10177)";
 
-        /// <summary>Patches the engine if the config and the game call for it, through <see cref="GamePatches"/>; never throws.
-        /// Independent of the water rules: it guards every block edit, not only water's.</summary>
         public static void Apply(Harmony harmony, ICoreServerAPI api, string mode, ILogger log)
         {
             mode = (mode ?? "auto").Trim().ToLowerInvariant();
@@ -75,10 +58,10 @@ namespace Hydrology.Rules
             try
             {
                 string running = GamePatches.RunningGameVersion();
-                if (mode == "auto" && (!Version.TryParse(running.Split('-')[0], out var version) || version.Major > 1 || version.Minor > 22))
+                if (mode == "auto" && !AutoApplies(running))
                 {
-                    log.Notification("Hydrology: chunk pack fix not applied on game {0} (\"auto\" applies up to 1.22.x); set ChunkPackFix to \"on\" if {1} is still open",
-                        running, IssueUrl);
+                    log.Notification("Hydrology: chunk pack fix not applied on game {0} (\"auto\" applies up to {1}.x); set ChunkPackFix to \"on\" if {2} is still open",
+                        running, AutoThrough, IssueUrl);
                     return;
                 }
                 var t = GamePatches.TypeByName(log, Feature, "Vintagestory.Common.WorldChunk");
@@ -117,11 +100,17 @@ namespace Hydrology.Rules
             }
         }
 
-        // Its runtime breaker (GamePatches.Breaker): an error in these hooks, on the main thread, the compression thread or
-        // while saving, is logged and leaves vanilla's pack and commit as they are; the finalizers still release the lock
+        /// <summary>Whether "auto" applies the fix on this game version ("1.23.0-pre.3" and the like).</summary>
+        public static bool AutoApplies(string gameVersion)
+        {
+            var cap = Version.Parse(AutoThrough);
+            return Version.TryParse((gameVersion ?? "").Split('-')[0], out var v) && (v.Major, v.Minor).CompareTo((cap.Major, cap.Minor)) <= 0;
+        }
+
+        // an error in these hooks (main, compression or save thread) leaves vanilla's pack and commit as they are; the
+        // finalizers still release the lock
         static readonly GamePatches.Breaker Breaker = new(Feature);
 
-        /// <summary>A write the ChunkDirty event does not report (exchanges, lighting): MarkModified.</summary>
         static void MarkModifiedPostfix(object __instance)
         {
             if (Breaker.Off) return;
@@ -129,8 +118,7 @@ namespace Hydrology.Rules
             catch (Exception e) { Breaker.Fault(e); }
         }
 
-        // the compression thread (and saving): note the write count and the time, holding the chunk's pack lock through the
-        // pack, so the note belongs to the copy this pack makes
+        // holds the chunk's pack lock through the pack, so the note belongs to the copy this pack makes
         static void PackPrefix(object __instance, out bool __state)
         {
             __state = false;
@@ -142,7 +130,7 @@ namespace Hydrology.Rules
                 Monitor.Enter(gate, ref __state);
                 var s = stamps.GetValue(__instance, _ => new Stamp());
                 s.PackWrites = Interlocked.Read(ref s.Writes);
-                s.PackTick = Environment.TickCount;
+                s.PackTick = Environment.TickCount64;
                 s.Packed = true;
             }
             catch (Exception e) { Breaker.Fault(e); }
@@ -154,9 +142,7 @@ namespace Hydrology.Rules
             return __exception;
         }
 
-        // the commit (the main thread, and also the chunk database thread when it packs and commits a chunk itself, and in
-        // singleplayer the client's chunks): hold the chunk's pack lock through the commit, and drop a copy the chunk has
-        // moved on from
+        // main thread, chunk database thread, and in singleplayer the client's chunks too
         static bool CommitPrefix(object __instance, ref bool __result, out bool __state)
         {
             __state = false;
@@ -172,8 +158,9 @@ namespace Hydrology.Rules
             Monitor.Enter(gate, ref __state);
             if (blocksTmp(__instance) == null || !stamps.TryGetValue(__instance, out var s) || !s.Packed) return true;
             bool written = Interlocked.Read(ref s.Writes) != s.PackWrites;
-            // Environment.TickCount wraps: compare as int (vanilla stores the int in a long)
-            bool used = unchecked((int)lastReadOrWriteRef(__instance) - s.PackTick) > -MarginMs;
+            // the game stores Environment.TickCount (1.22) or TickCount64 (1.23) in this long; their low 32 bits agree, so the
+            // int difference is right on both, also across TickCount's wrap
+            bool used = unchecked((int)(lastReadOrWriteRef(__instance) - s.PackTick)) > -MarginMs;
             if (!written && !used) return true;
             blocksTmp(__instance) = null;
             lightTmp(__instance) = null;

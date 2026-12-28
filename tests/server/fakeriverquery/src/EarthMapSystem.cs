@@ -20,7 +20,7 @@ namespace EarthMap
         ICoreServerAPI sapi;
         int notReadyMs;
 
-        struct Region { public int X0, Z0, X1, Z1; public bool Rapids; public double Slope, Discharge; }
+        struct Region { public int X0, Z0, X1, Z1; public bool Rapids; public double Slope, Discharge; public int Bed, Top; }
 
         readonly List<Region> regions = new();
         readonly object gate = new();
@@ -43,6 +43,22 @@ namespace EarthMap
         public void AddRegion(int x0, int z0, int x1, int z1, bool rapids, double slope, double discharge)
         {
             lock (gate) regions.Add(new Region { X0 = x0, Z0 = z0, X1 = x1, Z1 = z1, Rapids = rapids, Slope = slope, Discharge = discharge });
+        }
+
+        /// <summary>The last region's river water stands between these heights (HY-0071). Without them river rules hold at any height there, so a
+        /// dam's raised lake counts as the river itself and never runs out.</summary>
+        public void SetSpan(int bed, int top)
+        {
+            lock (gate) { var r = regions[^1]; (r.Bed, r.Top) = (bed, top); regions[^1] = r; }
+        }
+
+        public bool RiverSpanAt(int x, int z, out int bed, out int top)
+        {
+            lock (gate)
+                foreach (var r in regions)
+                    if (x >= r.X0 && x <= r.X1 && z >= r.Z0 && z <= r.Z1) { (bed, top) = (r.Bed, r.Top); return top > 0; }
+            bed = top = 0;
+            return false;
         }
 
         public bool RiverAt(int x, int z, out bool rapids, out double slope, out double discharge)

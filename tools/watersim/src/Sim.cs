@@ -36,6 +36,10 @@ namespace WaterSim
         public readonly RuleStats Stats = new();
         /// <summary>Optional production H2 adapter for the offline integration tests; other rules keep the port.</summary>
         public Func<int, int, int, int, bool> FillOverride;
+        /// <summary>After a cell's update (x, y, z, the water before); true: nothing more is done for it.</summary>
+        public Func<int, int, int, int, bool> AfterOverride;
+        /// <summary>True: the cell's update does nothing.</summary>
+        public Func<int, int, int, bool> Holds;
 
         public Sim(World w, RuleSet r, int seed)
         {
@@ -268,6 +272,7 @@ namespace WaterSim
 
         void RunUpdate(int x, int y, int z, int kind)
         {
+            if (Holds != null && Holds(x, y, z)) return;
             Updates++;
             int i = W.Idx(x, y, z);
             UpdatesAt[i] = UpdatesAt.TryGetValue(i, out int k) ? k + 1 : 1;

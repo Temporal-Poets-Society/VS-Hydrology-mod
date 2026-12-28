@@ -5,23 +5,35 @@
     <LangVersion>12</LangVersion>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <StartupObject>Issue20Tests.Suite</StartupObject>
-    <FillingSource Condition="'$(FillingSource)' == ''">../../src/Rules/H2Filling.cs</FillingSource>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../tools/watersim/src/*.cs" />
-    <Compile Include="$(FillingSource)" />
-    <!-- HY-0018: H2Filling's held searches, memos, fed channels and supply (partial class); the baseline's older H2Filling.cs has them inside -->
-    <Compile Include="../../src/Rules/H2Held.cs" Condition="!$(DefineConstants.Contains('BASELINE'))" />
-    <!-- the baseline build (run.ps1 -Baseline) compiles an older H2Filling.cs without the release rule -->
-    <Compile Include="../../src/Rules/H2Release.cs" Condition="!$(DefineConstants.Contains('BASELINE'))" />
-    <Compile Include="../../src/Rules/H2DamPools.cs" Condition="!$(DefineConstants.Contains('BASELINE'))" />
-    <Compile Include="../../src/Rules/H2Drains.cs" Condition="!$(DefineConstants.Contains('BASELINE'))" />
-    <Compile Include="../../src/Rules/H2Dams.cs" Condition="!$(DefineConstants.Contains('BASELINE'))" />
+    <Compile Include="../../src/Rules/H1SourcesStay.cs" />
+    <Compile Include="../../src/Rules/H2Filling.cs" />
+    <!-- HY-0018: the held searches, memos, fed channels and supply -->
+    <Compile Include="../../src/Rules/HeldLevels.cs" />
+    <Compile Include="../../src/Rules/CellSet.cs" />
+    <Compile Include="../../src/Rules/PondRelease.cs" />
+    <Compile Include="../../src/Rules/H2DamPools.cs" />
+    <Compile Include="../../src/Rules/DamStreams.cs" />
+    <Compile Include="../../src/Rules/DamStreamWater.cs" />
+    <Compile Include="../../src/Rules/WaySearch.cs" />
+    <Compile Include="../../src/Rules/LandLoader.cs" />
+    <Compile Include="../../src/Rules/DamNews.cs" />
+    <Compile Include="../../src/Rules/DamWashout.cs" />
+    <Compile Include="../../src/Rules/PondDrains.cs" />
+    <Compile Include="../../src/Rules/DamMarks.cs" />
     <!-- HY-0019: the production H4 and H7 rules, driven directly by H4H7Cases (the sim's own engine still runs watersim's ports) -->
     <Compile Include="../../src/Rules/H4Rapids.cs" />
     <Compile Include="../../src/Rules/H7Settling.cs" />
     <!-- Fable's pass (R2): the break, place and tick policy the game runs -->
-    <Compile Include="../../src/Rules/ReleaseDriver.cs" Condition="!$(DefineConstants.Contains('BASELINE'))" />
+    <Compile Include="../../src/Rules/ReleaseDriver.cs" />
+    <Compile Include="../../src/Rules/IFaults.cs" />
+    <!-- P6: the wheel's cells and a player's block on a rapid source -->
+    <Compile Include="../../src/Rules/WheelCells.cs" />
+    <Compile Include="../../src/Rules/RapidSources.cs" />
+    <!-- R4: the rule statics start from its defaults -->
+    <Compile Include="../../src/HydrologyConfig.cs" />
     <Compile Include="*.cs" />
   </ItemGroup>
 </Project>

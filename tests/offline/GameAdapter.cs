@@ -1,4 +1,4 @@
-// Minimal API facts for compiling the actual H2 rule (H2Filling, H2Held, H2Release and its parts, H2DamPools) and, since
+// Minimal API facts for compiling the actual H2 rule (H2Filling, HeldLevels, PondRelease, PondDrains, DamMarks, H2DamPools) and, since
 // HY-0019, the actual H4Rapids and H7Settling without game DLLs. The surrounding engine is watersim's calibrated port, not
 // the engine itself. A block is the sim's fluid code (kind, flow, level); a solid cell is a full liquid barrier. No Harmony,
 // chunk packing or Earth binding is emulated here.
@@ -44,6 +44,11 @@ namespace Vintagestory.API.Common
         public int Id;
         /// <summary>The solid layer's block of a cell (Liquids.Solid): a full liquid barrier when the cell is solid.</summary>
         public float Barrier;
+        /// <summary>P6: vanilla's default DisplacesLiquids is SideSolid.SidesAndBase (a full block yes; a slab, a fence no).</summary>
+        public bool SidesAndBase;
+        /// <summary>Soil, sand or gravel (Liquids.Loose).</summary>
+        public bool Loose;
+        public bool DisplacesLiquids(IBlockAccessor ba, BlockPos pos) => SidesAndBase;
         public int LiquidLevel => F.Level(Id);
         public string LiquidCode => Id == 0 ? null : F.Kind(Id) == F.Salt ? "saltwater" : "water";
         public bool IsLiquid() => Id != 0;
@@ -92,15 +97,42 @@ namespace Hydrology
         /// <summary>Earth's span: the column's generated water surface (null: no span, any height is river, as before
         /// Earth 2.0.0-rc.2).</summary>
         public static System.Func<BlockPos, int> Surface;
-        public static bool River(BlockPos p) => Active && p.dimension == 0 && IsRiver(p) && (Surface == null || p.Y <= Surface(p) + 2);
-        public static bool RiverColumn(BlockPos p) => Active && p.dimension == 0 && IsRiver(p);
+        /// <summary>The lowest river water; null: no range, water at any height.</summary>
+        public static System.Func<BlockPos, int> Bed;
+        /// <summary>F1: columns Earth gives no answer for (not ready, resting after a failure); null: every column answers.
+        /// The old reads say "no river" there, as the real ones do.</summary>
+        public static System.Func<BlockPos, bool> NoAnswer;
+        /// <summary>F1: where the discharge read (At) alone gets no answer, the marking reads before it having been answered.</summary>
+        public static System.Func<BlockPos, bool> NoAnswerAt;
+        /// <summary>F1: runs as the discharge read (At) starts, as a read that trips Earth's breaker (and unbinds) would.</summary>
+        public static System.Action<BlockPos> OnAt;
+        /// <summary>Only dimension 0 has rivers: elsewhere a bound query's "no" is an answer.</summary>
+        static bool Answered(BlockPos p) => Active && (p.dimension != 0 || NoAnswer == null || !NoAnswer(p));
+        static bool AnsweredAt(BlockPos p) => Answered(p) && (p.dimension != 0 || NoAnswerAt == null || !NoAnswerAt(p));
+        public static bool River(BlockPos p) => Active && p.dimension == 0 && Answered(p) && IsRiver(p) && (Surface == null || p.Y <= Surface(p) + 2);
+        public static bool RiverColumn(BlockPos p) => Active && p.dimension == 0 && Answered(p) && IsRiver(p);
         public static double Discharge = 1200;
-        public static bool At(BlockPos p, out bool rapids, out double slope, out double discharge)
+        /// <summary>The way every river runs (0..7 from north by east).</summary>
+        public static int FlowAt = -1;
+        public static System.Func<BlockPos, int> FlowOf;
+        public static bool At(BlockPos p, out bool rapids, out double slope, out double discharge, out int flow)
         {
-            rapids = false; slope = 0; discharge = Discharge;
-            return River(p);
+            // the discharge stays the fixed one unbound, as the cases before F1 read it; only a column without an answer reads 0
+            OnAt?.Invoke(p);
+            bool silent = p.dimension == 0 && ((NoAnswer != null && NoAnswer(p)) || (NoAnswerAt != null && NoAnswerAt(p)));
+            rapids = false; slope = 0; discharge = silent ? 0 : Discharge; flow = FlowOf?.Invoke(p) ?? FlowAt;
+            return !silent && River(p);
         }
-        public static bool RiverWater(BlockPos p) => Active && p.dimension == 0 && IsRiver(p) && (Surface == null || p.Y <= Surface(p));
+        public static bool RiverWater(BlockPos p) => Active && p.dimension == 0 && Answered(p) && IsRiver(p) && (Surface == null || p.Y <= Surface(p)) && (Bed == null || p.Y >= Bed(p));
+        // F1: the reads that say whether they were answered
+        public static bool At(BlockPos p, out bool rapids, out double slope, out double discharge, out int flow, out bool answered)
+        {
+            bool river = At(p, out rapids, out slope, out discharge, out flow);
+            answered = AnsweredAt(p);
+            return river;
+        }
+        public static bool RiverWater(BlockPos p, out bool answered) { answered = Answered(p); return answered && RiverWater(p); }
+        public static bool RiverColumn(BlockPos p, out bool answered) { answered = Answered(p); return answered && RiverColumn(p); }
         // HY-0019: what H4 reads
         public static int Version = 3;
         public static System.Func<BlockPos, bool> IsRapids = _ => false;
@@ -114,9 +146,25 @@ namespace Hydrology
     public static class HydrologyStats
     {
         public static long Filled, Refilled, FilledVessels, VesselsRefused, VesselsInRiverRefused, FilledPockets, Unheld, Unsupplied, FedChannel, DamsWoken, DrainSourcesRefused,
-            Released, ReleasedCells, ReleaseAbsorbed, ReleaseKept, DamLayers, DamSources,
+            Released, ReleasedCells, ReleaseAbsorbed, ReleaseKept, DamLayers, DamSources, DamBlocksWashed, StreamCells, StreamSources,
             SourcesDrained, Relaxed, RapidSourcesReverted, RapidSourcesByQuery, RapidSources, MadeRapid, MadeOrdinary, LabelsKeptWaiting,
             Labelled, FlowLabelsKept, EdgeWakes;
+    }
+    /// <summary>The searches' reader; the real one (src/BlockReader.cs) is checked against the game's reads by the registry test.</summary>
+    public sealed class BlockReader
+    {
+        IBlockAccessor ba;
+        public BlockReader Start(IBlockAccessor ba) { this.ba = ba; return this; }
+        public Block Fluid(BlockPos p) => Liquids.Fluid(ba, p);
+        public Block Solid(BlockPos p) => Liquids.Solid(ba, p);
+        public Block Solid(BlockPos p, out Block fluid) { fluid = Fluid(p); return Solid(p); }
+        public bool Loaded(BlockPos p) => Liquids.Loaded(ba, p);
+        public bool Open(BlockPos p) => Liquids.Open(ba, p);
+        public bool Open(BlockPos p, Block solid) => Open(p);
+        public bool GroundBelow(BlockPos p) => Liquids.GroundBelow(ba, p);
+        public bool Passes(BlockPos p, BlockPos n, BlockFacing face) => Liquids.Passes(ba, p, n, face);
+        public bool Passes(Block pSolid, BlockPos p, BlockPos n, BlockFacing face) => Liquids.Passes(ba, pSolid, p, n, face);
+        public bool Passes(Block pSolid, BlockPos p, BlockPos n, BlockFacing face, out Block fluid) { fluid = Fluid(n); return Passes(pSolid, p, n, face); }
     }
     public static class Liquids
     {
@@ -132,10 +180,32 @@ namespace Hydrology
         public static int FallingOf(int id) => id == 0 ? 0 : F.WithFlow(id, F.D);
         public static int FlowLabel(Block b) => F.IsFresh(b.Id) && F.IsSource(b.Id) && F.Flow(b.Id) >= F.N && F.Flow(b.Id) <= F.NW ? F.Flow(b.Id) - 1 : -1;
         public static int SourceWithFlow(Block kind, int flow) => flow < 0 || flow > 7 ? kind.Id : F.Make(F.Kind(kind.Id), flow + 1, 7);
+        public static int Flowing(int flow, int level, bool rapid) => F.Make(rapid ? F.Rapid : F.Water, flow < 0 ? F.D : flow + 1, level);
+        public static void Place(IWorldAccessor world, BlockPos p, int id) => ((Issue20Tests.GameWorld)world).Sim.W.SetFluid(p.X, p.Y, p.Z, id);
         public static bool IsStill(Block b) => b.Id != 0 && F.Flow(b.Id) == F.Still;
         public static bool IsFalling(Block b) => b.Id != 0 && F.Flow(b.Id) == F.D;
         static readonly Block solidCell = new() { Barrier = 1f }, openCell = new() { Barrier = 0f };
-        public static Block Solid(IBlockAccessor ba, BlockPos p) => ba.Solid(p) ? solidCell : openCell;
+        /// <summary>Lake ice, or a post standing in water: the fluid layer holds water, the cell reads solid.</summary>
+        public static System.Predicate<BlockPos> Ice = _ => false;
+        public static Block Solid(IBlockAccessor ba, BlockPos p) => ba.Solid(p) || Ice(p) ? solidCell : openCell;
+        // P6: the solid layer's block, as placed (GameWorld.Placed), else a full block or air
+        static readonly Block fullBlock = new() { Barrier = 1f, SidesAndBase = true };
+        public static Block Placed(IBlockAccessor ba, BlockPos p) =>
+            ba is Issue20Tests.GameWorld g && g.Placed.TryGetValue((p.X, p.Y, p.Z), out var b) ? b : ba.Solid(p) ? fullBlock : openCell;
+        public static bool Loose(Block b) => b.Loose;
+        public static void WashAway(IWorldAccessor world, BlockPos p)
+        {
+            var g = (Issue20Tests.GameWorld)world;
+            g.Placed.Remove((p.X, p.Y, p.Z));
+            g.Sim.BreakBlock(p.X, p.Y, p.Z);
+        }
+        /// <summary>Also under a solid cell, which SetDirect refuses.</summary>
+        public static void Clear(IWorldAccessor world, BlockPos p)
+        {
+            var sim = ((Issue20Tests.GameWorld)world).Sim;
+            sim.W.SetFluid(p.X, p.Y, p.Z, 0);
+            sim.QueueNeighbourUpdate(p.X, p.Y, p.Z);
+        }
         public static BlockPos Above(BlockPos p) => p.UpCopy();
         public static BlockPos Side(BlockPos p) => p.Copy();
         public static bool Handles(Block b) => b.Id != 0;
@@ -151,7 +221,16 @@ namespace Hydrology
         }
         public static Block Fluid(IBlockAccessor ba, BlockPos p) => ba.Fluid(p);
         public static bool GroundBelow(IBlockAccessor ba, BlockPos p) => ba.Solid(p.DownCopy());
-        public static bool Open(IBlockAccessor ba, BlockPos p) => !ba.Solid(p);
+        public static bool Tight(Block b, BlockFacing face, BlockPos pos) => b.Barrier >= 1f;
+        /// <summary>Dry plants stand here.</summary>
+        public static System.Predicate<BlockPos> Plants = _ => false;
+        public static bool Open(IBlockAccessor ba, BlockPos p) => !ba.Solid(p) && (!Plants(p) || ba.Fluid(p).Id != 0);
+        public static bool Floods(Block solid, BlockPos p) => solid.Barrier < 1f;
+        public static bool CanFlood(IBlockAccessor ba, BlockPos p, Block liquid = null)
+        {
+            var f = Fluid(ba, p);
+            return !ba.Solid(p) && (f.Id == 0 || (Same(f, liquid ?? WaterSource) && !IsSource(f)));
+        }
         public static bool Loaded(IBlockAccessor ba, BlockPos p) => !(ba is Issue20Tests.GameWorld g && g.Unloaded != null && g.Unloaded(p));
         public static bool Passes(IBlockAccessor ba, BlockPos p, BlockPos n, BlockFacing face) => !ba.Solid(p) && !ba.Solid(n);
         public static bool Passes(IBlockAccessor ba, Block pSolid, BlockPos p, BlockPos n, BlockFacing face) => pSolid.Barrier < 1f && !ba.Solid(n);
@@ -161,6 +240,7 @@ namespace Hydrology
         {
             var sim = ((Issue20Tests.GameWorld)world).Sim;
             sim.SetDirect(p.X, p.Y, p.Z, id);
+            Hydrology.Rules.DamWashout.WaterAt(p);
             sim.Wake(p.X, p.Y, p.Z);
             if (neighbours) sim.QueueNeighbourUpdate(p.X, p.Y, p.Z);
         }
@@ -175,6 +255,8 @@ namespace Issue20Tests
         public Config Config { get; } = new();
         /// <summary>Cells the rules see as unloaded chunks (null: all loaded).</summary>
         public System.Func<BlockPos, bool> Unloaded;
+        /// <summary>P6: blocks placed with a shape (a slab, a fence), by cell; others read as a full block or air.</summary>
+        public readonly System.Collections.Generic.Dictionary<(int, int, int), Block> Placed = new();
         public long ElapsedMilliseconds => Sim.Now;
         // one Block per id, as the game hands out its registered blocks (HY-0010's measurement counts only the rules' own garbage)
         static readonly System.Collections.Generic.Dictionary<int, Block> blocks = new();
@@ -192,8 +274,29 @@ namespace Issue20Tests
         public GameWorld(Sim sim, int dimension = 0)
         {
             Sim = sim;
+            Probe.Register(sim);
             Hydrology.Rules.H2Filling.ResetWorld();
-            sim.FillOverride = (x, y, z, id) => Hydrology.Rules.H2Filling.TryFill(this, new BlockPos(x, y, z, dimension), new Block { Id = id });
+            Hydrology.Rules.DamWashout.ResetWorld();
+            sim.Holds = (x, y, z) => Hydrology.Rules.DamStreams.Holds(this, new BlockPos(x, y, z, dimension));
+            // H5's After: the game's own rules make no source in a cell a drain has emptied
+            sim.AfterOverride = (x, y, z, before) =>
+            {
+                var pos = new BlockPos(x, y, z, dimension);
+                int now = sim.Fl(x, y, z), below = sim.Fl(x, y - 1, z);
+                if (!F.IsSource(now)) return false;
+                if (!F.IsSource(before)) Hydrology.Rules.HeldLevels.Progress(pos);
+                if (Hydrology.Rules.PondDrains.Running == 0) return false;
+                if (F.IsSource(below) && F.Same(now, below) && Hydrology.Rules.PondDrains.Draining(pos.DownCopy())) Hydrology.Liquids.SetAndWake(this, pos.DownCopy(), 0);
+                if (F.IsSource(before) || !Hydrology.Rules.PondDrains.Draining(pos)) return false;
+                Hydrology.Liquids.SetAndWake(this, pos, 0);
+                return true;
+            };
+            sim.FillOverride = (x, y, z, id) =>
+            {
+                var pos = new BlockPos(x, y, z, dimension);
+                Hydrology.Rules.DamWashout.WaterAt(pos); // H5's After, on every update
+                return Hydrology.Rules.H2Filling.TryFill(this, pos, new Block { Id = id });
+            };
         }
     }
 }

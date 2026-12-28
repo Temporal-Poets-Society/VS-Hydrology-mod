@@ -9,24 +9,20 @@ using Vintagestory.API.Config;
 namespace Hydrology
 {
     /// <summary>
-    /// The one place where Hydrology reaches into the game's own code: every Harmony patch, and every reflection on a
-    /// non-public game member, goes through here. (Earth's river query is Earth's public interface and is bound in
-    /// <see cref="EarthRiverQuery"/>.) A game update may rename, move or change any of these targets. Each feature names
-    /// all the targets it needs; they are all looked up, by name, exact parameter types and return type, before any of
-    /// them is patched, so a feature is patched whole or not at all. A missing or changed target is logged once, naming
-    /// the feature it switches off, and only that feature is off: nothing throws, and the rest of Hydrology runs on.
+    /// The one place where Hydrology reaches into the game's own code: every Harmony patch and every reflection on a
+    /// non-public game member. Each feature names all its targets (name, exact parameter and return types), all looked up
+    /// before any is patched, so a feature is patched whole or not at all; a missing or changed target switches off only
+    /// that feature, logged once.
     /// </summary>
     public static class GamePatches
     {
-        // HY-0018: the one invariant every rule's scratch (statics, [ThreadStatic] fields, H2Release's reused search, H4's
-        // wake sets) relies on: Hydrology's server code runs on the server's main thread, one liquid update, event or tick
-        // at a time (checked against 1.22.7: liquid updates are main-thread callbacks; the break and place events and the
-        // tick listener run there too). Debug builds (the labs) check it and log the first call from another thread.
+        // the invariant every rule's scratch relies on: Hydrology's server code runs on the server's main thread, one liquid
+        // update, event or tick at a time (game 1.22.7: liquid updates, the break and place events and the tick listener all
+        // run there). Debug builds check it.
         static int mainThread;
         static ILogger threadLog;
         static int threadWarned;
 
-        /// <summary>The server's main thread is the calling one (the first tick).</summary>
         public static void SetMainThread(ILogger log)
         {
             mainThread = Environment.CurrentManagedThreadId;
@@ -34,7 +30,6 @@ namespace Hydrology
             threadWarned = 0;
         }
 
-        /// <summary>Debug builds: logs, once, a call from a thread other than the server's main thread.</summary>
         [System.Diagnostics.Conditional("DEBUG")]
         public static void AssertMainThread(string where)
         {
@@ -42,8 +37,6 @@ namespace Hydrology
             if (System.Threading.Interlocked.Exchange(ref threadWarned, 1) == 0)
                 threadLog?.Error("Hydrology: {0} ran on thread {1}, not the server's main thread ({2}); the rules' scratch assumes the main thread", where, Environment.CurrentManagedThreadId, mainThread);
         }
-        /// <summary>One patch of a feature: a method of the game and Hydrology's prefix, postfix and finalizer for it
-        /// (static methods of <see cref="Patches"/>, by name).</summary>
         public sealed class Hook
         {
             public Type Type;
@@ -57,17 +50,10 @@ namespace Hydrology
                 $"{Type?.FullName ?? "?"}.{Method}({string.Join(", ", Args.Select(a => a.IsByRef ? "ref " + a.GetElementType().Name : a.Name))})";
         }
 
-        /// <summary>A hook on <paramref name="method"/> of <paramref name="type"/> (declared there, not inherited) with exactly
-        /// these parameter types and return type.</summary>
         public static Hook On(Type type, string method, Type[] args, Type returns, Type patches,
             string prefix = null, string postfix = null, string finalizer = null) =>
             new() { Type = type, Method = method, Args = args, Returns = returns, Patches = patches, Prefix = prefix, Postfix = postfix, Finalizer = finalizer };
 
-        /// <summary>
-        /// Patches every hook of <paramref name="feature"/>, or none. False (logged once) when a target is missing or
-        /// changed, or when Harmony refuses a patch (a parameter the patch binds by name was renamed); the hooks already
-        /// patched for this feature are then removed again.
-        /// </summary>
         public static bool Apply(Harmony harmony, ILogger log, string feature, params Hook[] hooks)
         {
             var targets = new MethodInfo[hooks.Length];
@@ -107,11 +93,8 @@ namespace Hydrology
             }
         }
 
-        /// <summary>
-        /// A public game field the feature's own compiled code reads or writes directly (not through reflection). A game
-        /// that no longer has it would fail only when that code first runs, inside the game's tick, so it is checked here
-        /// before the feature is patched. False (logged once) when it is missing or of another type.
-        /// </summary>
+        /// <summary>A public game field the feature's compiled code uses directly: a game without it would fail only inside
+        /// the game's tick, so it is checked before the feature is patched.</summary>
         public static bool HasField(ILogger log, string feature, Type type, string name, Type fieldType, bool isStatic)
         {
             var f = AccessTools.Field(type, name);
@@ -120,7 +103,6 @@ namespace Hydrology
             return false;
         }
 
-        /// <summary>A public game method the feature's own compiled code calls directly (see <see cref="HasField"/>).</summary>
         public static bool HasMethod(ILogger log, string feature, Type type, string name, Type[] args, Type returns)
         {
             MethodInfo m = null;
@@ -135,8 +117,6 @@ namespace Hydrology
 
         static HarmonyMethod Wrap(MethodInfo m) => m == null ? null : new HarmonyMethod(m);
 
-        /// <summary>A reference to the game's field <paramref name="name"/> of <typeparamref name="T"/> (any visibility, declared
-        /// there or inherited) of type <typeparamref name="F"/>; null (logged once) when it is missing or of another type.</summary>
         public static AccessTools.FieldRef<T, F> Field<T, F>(ILogger log, string feature, string name)
         {
             var f = FindField(log, feature, typeof(T), name, typeof(F));
@@ -145,7 +125,6 @@ namespace Hydrology
             catch (Exception e) { Off(log, feature, typeof(T).FullName + "." + name + ": " + e.Message); return null; }
         }
 
-        /// <summary><see cref="Field{T, F}"/> for a game type known only at run time (an internal type).</summary>
         public static AccessTools.FieldRef<object, F> Field<F>(ILogger log, string feature, Type type, string name)
         {
             var f = FindField(log, feature, type, name, typeof(F));
@@ -162,7 +141,6 @@ namespace Hydrology
             return null;
         }
 
-        /// <summary>A game type by its full name (an internal type of the engine); null (logged once) when it is gone.</summary>
         public static Type TypeByName(ILogger log, string feature, string name)
         {
             var t = AccessTools.TypeByName(name);
@@ -170,20 +148,18 @@ namespace Hydrology
             return t;
         }
 
-        /// <summary>Errors a feature's hooks may throw within <see cref="FaultWindowMs"/> before the feature is switched off.</summary>
         public const int MaxFaults = 50;
-        /// <summary>rc.4 (audits): the window the faults are counted in. Counted over a whole session, rare errors on a server
-        /// that runs for days added up to 50 and switched the water rules off.</summary>
+        /// <summary>Counted over a whole session, rare errors on a server that runs for days added up and switched the water
+        /// rules off.</summary>
         public const long FaultWindowMs = 60000;
 
         /// <summary>
-        /// A feature's runtime breaker. Its hooks run their work inside a try and hand an exception here, then let vanilla's
-        /// code have its way for that call: an exception escaping a hook would end the server's whole tick (logged as fatal,
-        /// the rest of the tick skipped) on every call. The first error is logged with its stack trace; after
-        /// <see cref="MaxFaults"/> within a minute the feature is switched off until the world restarts (logged once), which
-        /// a game update that breaks a hook at run time reaches within seconds, and scattered odd cases never do.
+        /// A feature's runtime breaker. Hooks hand their exceptions here and let vanilla's code run for that call: an exception
+        /// escaping a hook would end the server's whole tick on every call. After <see cref="MaxFaults"/> within a minute the
+        /// feature is off until the world restarts: a game update that breaks a hook reaches that in seconds, scattered odd
+        /// cases never do.
         /// </summary>
-        public sealed class Breaker : Rules.ReleaseDriver.IFaults
+        public sealed class Breaker : Rules.IFaults
         {
             public readonly string Feature;
             readonly Action onOff;
@@ -192,17 +168,16 @@ namespace Hydrology
             long windowStart;
             volatile bool off;
 
-            /// <param name="onOff">Run once when the feature is switched off (a rule switch that must agree with vanilla).</param>
             public Breaker(string feature, Action onOff = null) { Feature = feature; this.onOff = onOff; }
 
-            /// <summary>The feature has been switched off: its hooks do nothing.</summary>
             public bool Off => off;
 
-            /// <summary>A new world: on again, with the world's logger.</summary>
             public void Reset(ILogger logger) { log = logger; faults = 0; total = 0; windowStart = Environment.TickCount64; off = false; lock (logged) logged.Clear(); }
 
-            // Fable's pass: each distinct error (type and message) is logged once, five at most, not only the first one
             readonly HashSet<string> logged = new();
+
+            /// <summary>Different errors logged in full per feature; the rest only count.</summary>
+            const int MaxLoggedErrors = 5;
 
             public void Fault(Exception e)
             {
@@ -216,7 +191,7 @@ namespace Hydrology
                 int n = System.Threading.Interlocked.Increment(ref faults);
                 System.Threading.Interlocked.Increment(ref total);
                 bool first;
-                lock (logged) first = logged.Count < 5 && logged.Add(e.GetType().FullName + ": " + e.Message);
+                lock (logged) first = logged.Count < MaxLoggedErrors && logged.Add(e.GetType().FullName + ": " + e.Message);
                 if (first) log?.Error("Hydrology: {0} threw an error; vanilla's code ran on for that call: {1}", Feature, e);
                 if (n == MaxFaults && !off)
                 {
@@ -227,8 +202,8 @@ namespace Hydrology
             }
         }
 
-        /// <summary>The running game's version. The API's GameVersion constants are compiled into this assembly, so the
-        /// constant is read from the loaded API assembly instead.</summary>
+        /// <summary>The API's GameVersion constants are compiled into this assembly, so the running version is read from the
+        /// loaded API assembly.</summary>
         public static string RunningGameVersion()
         {
             try
@@ -241,11 +216,8 @@ namespace Hydrology
 
         static readonly HashSet<string> loggedOff = new();
 
-        /// <summary>A new world in the same process (singleplayer): its log says again which features are off (rc.4, audit:
-        /// the second world's log had no warning, yet said "see the warning above").</summary>
         public static void NewWorld() { lock (loggedOff) loggedOff.Clear(); }
 
-        /// <summary>Logs, once per feature and world, that a feature is off because the game no longer offers its target.</summary>
         public static void Off(ILogger log, string feature, string why)
         {
             lock (loggedOff) if (!loggedOff.Add(feature)) return;

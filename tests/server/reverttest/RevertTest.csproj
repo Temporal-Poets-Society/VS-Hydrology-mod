@@ -3,12 +3,16 @@
     <TargetFramework>net8.0</TargetFramework>
     <LangVersion>12</LangVersion>
     <AssemblyName>RevertTest</AssemblyName>
-    <OutputPath>bin\mod\</OutputPath>
+    <!-- GameTag (tests/server/build.ps1): one build per game install, beside the default one -->
+    <OutputPath Condition="'$(GameTag)' == ''">bin\mod\</OutputPath>
+    <OutputPath Condition="'$(GameTag)' != ''">bin\$(GameTag)\mod\</OutputPath>
+    <IntermediateOutputPath Condition="'$(GameTag)' != ''">obj\$(GameTag)\$(Configuration)\</IntermediateOutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <GenerateDependencyFile>false</GenerateDependencyFile>
     <EnableDefaultItems>false</EnableDefaultItems>
     <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
-    <VintageStoryPath>$(APPDATA)\Vintagestory</VintageStoryPath>
+    <VintageStoryPath Condition="'$(VintageStoryPath)' == ''">$(VINTAGE_STORY)</VintageStoryPath>
+    <VintageStoryPath Condition="'$(VintageStoryPath)' == ''">$(APPDATA)\Vintagestory-1.23.0-pre.5</VintageStoryPath>
     <NetCoreRuntimeDir>$([System.IO.Directory]::GetDirectories('$(NetCoreRoot)shared\Microsoft.NETCore.App', '10.*')[0])</NetCoreRuntimeDir>
     <NoWarn>$(NoWarn);CA1416</NoWarn>
   </PropertyGroup>

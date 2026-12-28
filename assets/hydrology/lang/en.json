@@ -1,0 +1,8 @@
+{
+  "dam-open": "The river still runs past the blocks you have set in it.",
+  "dam-rises": "Your dam holds the river back. The water behind it is rising.",
+  "dam-leaves": "The water behind your dam has found a way out and runs on from there.",
+  "dam-spread": "The water behind your dam has spread over the flat land and rises no further.",
+  "dam-stands": "The water behind your dam stands as high as it will.",
+  "dam-waits": "The water behind your dam has reached land that is not loaded. It goes on when someone is near that land."
+}

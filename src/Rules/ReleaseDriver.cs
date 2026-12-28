@@ -1,100 +1,119 @@
 using System;
+using System.Collections.Generic;
 using Vintagestory.API.Common;
 using Vintagestory.API.MathTools;
 
 namespace Hydrology.Rules
 {
     /// <summary>
-    /// What H2's release (pond drains, dams, river pools) and H2's timed retries do on a player's break, a player's placement
-    /// and the server's half-second tick, with the gate they run behind (Fable's pass, R2: this was policy in
-    /// <c>HydrologySystem.StartServerSide</c>'s lambdas; here the offline suite drives the same code the game runs).
-    /// HY-0012: drains, dams and pools run only while the water rules they rely on are applied and their breaker is on;
-    /// when the rules go off, running drains and pools end once, logged. Errors go to a breaker, not the log at every call.
+    /// H2's release (pond drains, dams, river pools) and timed retries on a player's break, an explosion, a placement and the server's
+    /// 500 ms tick, behind their gate, a placement's rapid source (P6 (2)) and the cells wheels let go (HY-0072); its own
+    /// class so the offline suite drives the code the game runs.
     /// </summary>
     public sealed class ReleaseDriver
     {
-        /// <summary>What the driver needs of a breaker (<c>GamePatches.Breaker</c> in the game): off after too many errors.</summary>
-        public interface IFaults { bool Off { get; } void Fault(Exception e); }
-
-        readonly IFaults release, retries;
+        readonly IFaults release, retries, rapidSources, washout, wheelCells;
         readonly Func<bool> fillOn, waterRulesOn;
         readonly Action<string> warn, error;
-        /// <summary>Run on the tick after Earth's river query was unbound at run time (the game re-reads the vessels answer
-        /// and tells the clients).</summary>
-        public Action<IWorldAccessor> Unbound;
 
-        /// <param name="fillOn">H2's fill rule is on in the config.</param>
-        /// <param name="waterRulesOn">The water rules' hooks are applied (H5) and their breaker is on.</param>
-        public ReleaseDriver(IFaults release, IFaults retries, Func<bool> fillOn, Func<bool> waterRulesOn, Action<string> warn, Action<string> error)
+        /// <param name="rapidSources">P6 (2)'s breaker; without one its errors count as the release's.</param>
+        /// <param name="washout">Soil dams washing out (decision 0012): its errors stop it alone, not the drains and dam pools.</param>
+        /// <param name="wheelCells">The wheel's own cells: their errors stop them alone.</param>
+        public ReleaseDriver(IFaults release, IFaults retries, Func<bool> fillOn, Func<bool> waterRulesOn, Action<string> warn, Action<string> error,
+            IFaults rapidSources = null, IFaults washout = null, IFaults wheelCells = null)
         {
             this.release = release;
             this.retries = retries;
+            this.rapidSources = rapidSources ?? release;
+            this.washout = washout ?? release;
+            this.wheelCells = wheelCells ?? release;
             this.fillOn = fillOn;
             this.waterRulesOn = waterRulesOn;
             this.warn = warn;
             this.error = error;
-            H2Release.Fault = release.Fault;
+            PondDrains.Fault = release.Fault;
         }
 
-        /// <summary>Drains, dams and river pools may run now.</summary>
-        public bool On => H2Release.Enabled && fillOn() && !release.Off && waterRulesOn();
+        public bool On => PondRelease.Enabled && fillOn() && !release.Off && waterRulesOn();
 
-        /// <summary>A player broke a block: a held answer for a space opened there no longer holds (HY-0014), and a pond
-        /// opened there lets its water out (decision 0007).</summary>
         public void OnBreak(IWorldAccessor world, BlockPos pos)
         {
             if (pos == null) return;
-            if (fillOn()) H2Filling.ForgetAround(pos.dimension, pos.X, pos.Y, pos.Z);
-            // a break joins water and never splits a body: a remembered large body stays large (forgetting it here walked the
-            // sea again at every shore break: the reviewer's re-review, high)
+            if (!washout.Off)
+                try { DamWashout.Broken(pos); }
+                catch (Exception e) { washout.Fault(e); }
+            Gone(world, pos);
+        }
+
+        /// <summary>An explosion took these blocks (HY-0071): each is a break, all of them gone already. The highest first, as the water over a
+        /// lower opening is let out with it.</summary>
+        public void OnBlast(IWorldAccessor world, List<BlockPos> blocks)
+        {
+            blocks.Sort((a, b) => b.Y.CompareTo(a.Y));
+            foreach (var pos in blocks) OnBreak(world, pos);
+        }
+
+        /// <summary>A block beside water is gone, by a player, an explosion, or washed out.</summary>
+        void Gone(IWorldAccessor world, BlockPos pos)
+        {
+            if (fillOn()) HeldLevels.ForgetAround(pos.dimension, pos.X, pos.Y, pos.Z);
+            // a break joins water and never splits a body, so a remembered large body stays large (forgetting it here walked the
+            // sea again at every shore break)
             if (!On) return;
-            try { H2Release.Opened(world, pos); }
+            try { H2DamPools.Broken(world.BlockAccessor, pos); PondRelease.Opened(world, pos); DamStreams.Broken(world, pos); }
             catch (Exception e) { release.Fault(e); }
         }
 
-        /// <summary>A player placed a block: a held answer there no longer holds, and the block may close a fed reach (a
-        /// dam, decision 0008).</summary>
-        public void OnPlace(IWorldAccessor world, BlockPos pos)
+        /// <param name="builder">The player's UID: told what the dam does (<see cref="DamNews"/>).</param>
+        public void OnPlace(IWorldAccessor world, BlockPos pos, string builder = null)
         {
             if (pos == null) return;
-            if (fillOn()) H2Filling.ForgetAround(pos.dimension, pos.X, pos.Y, pos.Z);
+            // first and ungated: a game rule (decision 2), not part of H2's filling or release
+            if (!rapidSources.Off)
+                try { RapidSources.ClearUnderPlaced(world, pos); }
+                catch (Exception e) { rapidSources.Fault(e); }
+            if (fillOn()) HeldLevels.ForgetAround(pos.dimension, pos.X, pos.Y, pos.Z);
+            if (!washout.Off)
+                try { DamWashout.Placed(world, pos); }
+                catch (Exception e) { washout.Fault(e); }
             // only a placed block can wall a part of a remembered large body off (a bay closed, then opened again)
-            H2Release.ForgetLargeBodyNear(pos.dimension, pos.X, pos.Y, pos.Z);
+            PondRelease.ForgetLargeBodyNear(pos.dimension, pos.X, pos.Y, pos.Z);
             if (!On) return;
-            try { H2Release.Placed(world, pos); }
+            DamNews.Hand = builder;
+            try { DamMarks.Placed(world, pos); }
             catch (Exception e) { release.Fault(e); }
+            finally { DamNews.Hand = null; }
         }
 
-        /// <summary>The server's tick (every 500 ms): drains and pools step, H2 retries what waited.</summary>
         public void OnTick(IWorldAccessor world, float dt)
         {
-            // Earth's query was unbound at run time (its breaker): H2's vessels answer is read again without it (Fable
-            // re-review)
-            if (EarthRiverQuery.TakeUnbound())
-            {
-                H2Filling.ResetWorld();
-                Unbound?.Invoke(world);
-            }
+            PondRelease.ForgetOldLargeBodies(world.ElapsedMilliseconds);
+            if (EarthRiverQuery.TakeUnbound()) H2Filling.ResetWorld();
             if (!waterRulesOn() || release.Off)
             {
-                // the rules a drain keeps its volume with are gone: drains and filling pools end once, logged; the waiting
-                // ones stay saved (Fable's pass, F7)
-                if (H2Release.Running > 0 || H2DamPools.Running > 0)
+                // the rules a drain keeps its volume with are gone: running drains and pools end once; waiting ones stay saved
+                if (PondDrains.Running > 0 || H2DamPools.Running > 0)
                 {
                     int drains = 0, pools = H2DamPools.Running;
-                    try { drains = H2Release.EndAll(world); H2DamPools.EndPools(); }
+                    try { drains = PondDrains.EndAll(world); H2DamPools.EndPools(); }
                     catch (Exception e) { error?.Invoke($"Hydrology: ending the drains failed: {e}"); }
                     warn?.Invoke($"Hydrology: the water rules are off: {drains} pond drains and {pools} river pools stop where they stand");
                 }
                 return;
             }
+            if (!wheelCells.Off)
+                try { WheelCells.GiveBack(world); }
+                catch (Exception e) { wheelCells.Fault(e); }
             if (On)
             {
-                try { H2Release.Tick(world, dt); H2DamPools.Tick(world, dt); }
+                try { PondDrains.Tick(world, dt); LandLoader.Tick(world); H2DamPools.Tick(world, dt); DamStreams.Tick(world, dt); DamNews.Tick(world.ElapsedMilliseconds); }
                 catch (Exception e) { release.Fault(e); }
+                if (!washout.Off)
+                    try { DamWashout.Tick(world, dt, pos => Gone(world, pos)); }
+                    catch (Exception e) { washout.Fault(e); }
             }
             if (!retries.Off)
-                try { H2Filling.Retry(world); }
+                try { HeldLevels.Retry(world); }
                 catch (Exception e) { retries.Fault(e); }
         }
     }

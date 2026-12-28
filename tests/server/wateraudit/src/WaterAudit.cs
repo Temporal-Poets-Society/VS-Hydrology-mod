@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
+using HarmonyLib;
 using Vintagestory.API.Common;
 using Vintagestory.API.Config;
 using Vintagestory.API.MathTools;
@@ -59,6 +60,9 @@ namespace WaterAudit
         public bool Outlet;
         /// <summary>lab_drop: a vanilla 3 m water wheel with its rim in the fall.</summary>
         public bool Wheel;
+        /// <summary>With <see cref="Wheel"/>: the wheel is set this many seconds after the lab's operation, into water that runs
+        /// already, as most players build one (0 = with the lab, before the water comes).</summary>
+        public int WheelAtSec;
         /// <summary>lab_drop: when to fill the drop back to 1 block; lab_chute: when to fill its first step (0 = never).</summary>
         public int RefillAtSec;
         /// <summary>lab_chute: blocks between its three 1-block steps (Earth's pool layout 2: 3).</summary>
@@ -82,15 +86,39 @@ namespace WaterAudit
         /// the reservoir, as on a slope. Built dug, closed only by the cells beside the reservoir, which Apply breaks.
         /// Order "dam": no drop; Apply also places a dam Drop high (DamHeight) across the channel's far end later.</summary>
         public int UpperLength = 6;
+        /// <summary>lab_reach: the lower reach is built full of water (one layer at its level), as a river's bed is, instead
+        /// of dug dry. With <see cref="QueryRiver"/> the river rules keep a dry river reach from filling, so a dam there would
+        /// close no water (F1's G1b).</summary>
+        public bool RiverFilled;
         public int DamHeight = 0;
         /// <summary>Milliseconds between the dam's blocks (0: all at once); a player builds a block at a time.</summary>
         public int DamStepMs = 0;
+        /// <summary>When the dam's top course goes again (0: it stays), and whether by the game's explosion (HY-0071), which raises no break
+        /// event and takes the blocks round the dam too. The log has the raised water every 10 s.</summary>
+        public int DamOpenSec = 100;
+        public bool DamBomb;
+        /// <summary>The player takes the whole dam away, not its top course only.</summary>
+        public bool DamOpenAll;
         /// <summary>lab_trench (HY-0014): this many milliseconds after the dig, a player breaks the trench's far end open to the
         /// lab's edge (the water then runs off the slab), while the trench may still be filling. 0: never.</summary>
         public int OpenEndMs = 0;
         /// <summary>With <see cref="QueryRiver"/>: the region is a rapids reach; its slope (block per block) and discharge (m³/s).</summary>
         public bool QueryRapids;
         public double QuerySlope = 0.02, QueryDischarge = 100;
+        /// <summary>The lab's placed blocks also clear the fluid in their cell, as every lab did before P4. Off: the game
+        /// decides, as for a player (1.22.7 clears it under a block that displaces liquids; 1.23 keeps a rapidwater-*-7 source).</summary>
+        public bool ClearFluidOnPlace;
+        /// <summary>Lab kinds: the lab's water is built as rapid water (rapidwater-still-7), so a run without Hydrology has
+        /// rapids too (G3's vanilla reference).</summary>
+        public bool RapidWater;
+        /// <summary>lab_chute with <see cref="Wheel"/>: this fluid (a block code, e.g. rapidwater-e-7) in the wheel's three
+        /// lower rim cells, set without updates as Earth draws its sources. Vanilla's rapid water does not run down the chute
+        /// to the wheel without Hydrology, so G3's vanilla reference drives its wheel this way.</summary>
+        public string WheelSources;
+        /// <summary>Lab kinds (G3): this many seconds after the lab's operation a player places cobblestone in the cell
+        /// <see cref="PlaceCell"/> [k, w, levels below the water level]; places.json records its fluid before and after (0 = off).</summary>
+        public int PlaceOnSourceAtSec;
+        public int[] PlaceCell = { -4, 0, 0 };
         /// <summary>Earth kinds: candidate sites as [lat, lon]; the first one where the feature is found is used.</summary>
         public List<double[]> Sites = new();
         /// <summary>river_poke, watch, river_block: how far from a site (blocks) to look for the river (0: 40, river_block 80).
@@ -124,6 +152,23 @@ namespace WaterAudit
         /// (load, write, stop); with scenarios they are written before the first operation (area-t0.json) and at the end
         /// (area-end.json).</summary>
         public List<int[]> ProbeArea = new();
+        /// <summary>HY-0068, probe mode: a dam standing in a saved world, [x, y, z, half, step ms]: the blocks whose code holds
+        /// <see cref="RebuildCode"/> within that half-width are broken as a player's, the water settles for
+        /// <see cref="RebuildSettleSec"/>, and they are placed again from the bed up, one each step. rebuild.json has the raised
+        /// sources near the dam each second.</summary>
+        public int[] Rebuild = System.Array.Empty<int>();
+        /// <summary>HY-0067: [lat, lon, columns]: what so many chunk columns there weigh in memory, kept fresh as Hydrology's LandLoader keeps
+        /// a dam's, and when the game unloads them once nobody does.</summary>
+        public double[] LandMemory = System.Array.Empty<double>();
+        /// <summary>HY-0067: a wall over the river nearest to each [lat, lon], one after another, with only the 3 x 3 chunk columns round each kept
+        /// loaded, as for a player who looks no farther; <see cref="ManyDamsSec"/> after the last they are opened. The log has the land Hydrology keeps for
+        /// them and what is loaded besides, every 10 s.</summary>
+        public List<double[]> ManyDams = new();
+        public int ManyDamsSec = 240, ManyDamsEverySec = 5;
+        /// <summary>The walls are opened by the game's explosions (HY-0071), which raise no break event, not by a player's breaks.</summary>
+        public bool ManyDamsBomb;
+        public string RebuildCode = "polished";
+        public int RebuildSettleSec = 90, RebuildWatchSec = 240, RebuildLoad = 8;
         /// <summary>Probe mode with <see cref="ProbeArea"/>: after area.json, wake every fluid cell of each area once and write
         /// area-woken.json this many seconds later (whether water a player left settles when disturbed), 0 = off.</summary>
         public int WakeProbeAreaSec;
@@ -151,6 +196,10 @@ namespace WaterAudit
         /// 3 x 3 x 3 cave whose roof is the bed under the river column nearest each square's middle with water at least 2
         /// deep, as a cave opening under a river would be.</summary>
         public bool BedScanCaves;
+        /// <summary>A reload of a finished run's save (REUSE_SAVE): that run's plan.json. Its labs are not built again and
+        /// nothing is applied; their fake river query regions are registered again before the world ticks, their chunks are
+        /// loaded and kept, and the profiles, areas and stats are written at <see cref="DumpAtSec"/> as in a run.</summary>
+        public string ReloadPlans;
     }
 
     /// <summary>
@@ -189,7 +238,9 @@ namespace WaterAudit
             if (cfg == null || !cfg.Enabled) return;
             outDir = Path.Combine(GamePaths.DataPath, "wateraudit");
             Directory.CreateDirectory(outDir);
-            api.Event.ServerRunPhase(EnumServerRunPhase.RunGame, () => api.Event.RegisterCallback(_ => Begin(), cfg.StartDelayMs));
+            // a reload registers its river regions now, before Hydrology's first tick asks about its saved dams
+            if (cfg.ReloadPlans != null) reloaded = ReadPlans(cfg.ReloadPlans);
+            api.Event.ServerRunPhase(EnumServerRunPhase.RunGame, () => api.Event.RegisterCallback(_ => BeginOnce(), cfg.StartDelayMs));
             api.Event.BeginChunkColumnLoadChunkThread += (mapChunk, cx, cz, chunks) => Chunk("load-thread", cx, cz, null);
             api.Event.ChunkDirty += (coord, chunk, reason) =>
             {
@@ -260,6 +311,38 @@ namespace WaterAudit
             for (int dx = -3; dx <= 3; dx++) for (int dz = -3; dz <= 3; dz++) siteChunkSet[(x / 32 + dx, z / 32 + dz)] = 0;
         }
 
+        bool begun;
+
+        /// <summary>Begin, once: a failure is one error line and the run ends (a throwing callback came back every tick).</summary>
+        void BeginOnce()
+        {
+            if (begun) return;
+            begun = true;
+            Guard("begin", Begin);
+        }
+
+        /// <summary>Runs a step of the run; if it throws, one error line and the run ends, so the report sees the failure.</summary>
+        void Guard(string what, Action step)
+        {
+            try { step(); }
+            catch (Exception e)
+            {
+                Mod.Logger.Error("WATERAUDIT {0} failed, the run ends: {1}", what, e);
+                if (cfg.Shutdown) api.Server.ShutDown();
+            }
+        }
+
+        /// <summary>A plan's profile; a lab whose profile throws logs one error and is dropped from the run.</summary>
+        void ProfileOrDrop(Dictionary<string, object> p, string tag)
+        {
+            try { Profile(p, tag); }
+            catch (Exception e)
+            {
+                Mod.Logger.Error("WATERAUDIT profile {0} at {1} failed, the lab is dropped: {2}", p.GetValueOrDefault("name"), tag, e);
+                plans.Remove(p);
+            }
+        }
+
         void Begin()
         {
             H = api.WorldManager.MapSizeY;
@@ -302,6 +385,36 @@ namespace WaterAudit
                 return;
             }
 
+            // the drains save as this world loaded it (Hydrology's key), for comparing saves between builds
+            var savedDrains = api.WorldManager.SaveGame.GetData("hydrology:drains");
+            if (savedDrains != null) File.WriteAllBytes(Path.Combine(outDir, "drains-loaded.bin"), savedDrains);
+
+            if (reloaded != null)
+            {
+                plans.AddRange(reloaded);
+                foreach (var p in plans) AddSiteChunks(I(p, "x"), I(p, "z"));
+                LoadSpots(plans.Select(p => (I(p, "x"), I(p, "z"), cfg.LabRadius)).Distinct().ToList(), 0, () => api.Event.EnqueueMainThreadTask(() => Guard("reload", () =>
+                {
+                    Log("reload: {0} plans, nothing applied", plans.Count);
+                    foreach (var p in plans.ToList()) ProfileOrDrop(p, "t0");
+                    api.Event.RegisterGameTickListener(dt => tickDts.Add(dt), 20);
+                    clock.Start();
+                    ScheduleDumps();
+                }), "wateraudit"));
+                return;
+            }
+
+            if (cfg.ManyDams.Count > 0)
+            {
+                LoadSpots(cfg.ManyDams.Select(a => { var (x, z) = DamSpot(a); return (x, z, 3); }).ToList(), 0, () => api.Event.EnqueueMainThreadTask(BuildManyDams, "wateraudit"));
+                return;
+            }
+            if (cfg.LandMemory.Length == 3) { api.Event.RegisterCallback(_ => MeasureLand(), 30000); return; }
+            if (cfg.Rebuild.Length == 5)
+            {
+                LoadSpots(new() { (cfg.Rebuild[0], cfg.Rebuild[2], cfg.RebuildLoad) }, 0, () => api.Event.EnqueueMainThreadTask(RebuildDam, "wateraudit"));
+                return;
+            }
             if (cfg.Probe.Count > 0 || cfg.ProbeArea.Count > 0 && cfg.Scenarios.Count == 0)
             {
                 var probeSpots = cfg.Probe.Select(q => (q[0], q[2], 0)).Concat(cfg.ProbeArea.Select(a => (a[0], a[1], a[2] / 32 + 1))).Distinct().ToList();
@@ -348,6 +461,181 @@ namespace WaterAudit
                 else if (geometry != null) foreach (var site in s.Sites) { var (x, z) = ToBlock(site[0], site[1]); spots.Add((x, z, Math.Max(cfg.Radius, s.SearchRadius > 0 ? (s.SearchRadius + 14) / 32 + 1 : 0))); }
             }
             LoadSpots(spots.Distinct().ToList(), 0, () => api.Event.EnqueueMainThreadTask(Locate, "wateraudit"));
+        }
+
+        /// <summary>[lat, lon], or [x, z, 0]: a place by its blocks.</summary>
+        (int x, int z) DamSpot(double[] at) => at.Length > 2 ? ((int)at[0], (int)at[1]) : ToBlock(at[0], at[1]);
+
+        void BuildManyDams()
+        {
+            var kept = AccessTools.PropertyGetter(HydrologyMethod("Ask", "LandLoader")?.DeclaringType, "Kept");
+            int Kept() => kept == null ? -1 : (int)kept.Invoke(null, null);
+            int stone = api.World.GetBlock(new AssetLocation("game:rock-granite")).Id;
+            var walls = new List<(double[] at, List<(int x, int y, int z)> wall, int cx, int cz, int x, int y, int z)>();
+            // sources over the river's own surface near a wall: the raised lake
+            int Raised(int x, int y, int z)
+            {
+                int n = 0;
+                for (int dx = -24; dx <= 24; dx++) for (int dz = -24; dz <= 24; dz++) for (int yy = y + 1; yy <= y + 3; yy++)
+                    if (Fluid(x + dx, yy, z + dz) is { LiquidLevel: 7, LiquidCode: "water" }) n++;
+                return n;
+            }
+            foreach (var at in cfg.ManyDams)
+            {
+                var (sx, sz) = DamSpot(at);
+                foreach (var (x, z) in Around(sx, sz, 110))
+                {
+                    int y = TopFluid(x, z, out var b);
+                    if (y < 0 || b.LiquidCode != "water" || b.LiquidLevel != 7) continue;
+                    // the shorter way over the river, with 4 blocks into each bank
+                    var over = new[] { (dx: 1, dz: 0), (dx: 0, dz: 1) }.Select(d =>
+                    {
+                        int a = 0, c = 0;
+                        while (a < 48 && TopFluid(x - (a + 1) * d.dx, z - (a + 1) * d.dz, out _) >= y) a++;
+                        while (c < 48 && TopFluid(x + (c + 1) * d.dx, z + (c + 1) * d.dz, out _) >= y) c++;
+                        return (d, a, c);
+                    }).OrderBy(o => o.a + o.c).First();
+                    if (over.a + over.c + 1 is < 3 or > 48) continue;
+                    var wall = new List<(int x, int y, int z)>();
+                    for (int i = -over.a - 4; i <= over.c + 4; i++)
+                        for (int yy = Terrain(x + i * over.d.dx, z + i * over.d.dz) - 1; yy <= y + 3; yy++) wall.Add((x + i * over.d.dx, yy, z + i * over.d.dz));
+                    walls.Add((at, wall.OrderBy(w => w.y).ToList(), x >> 5, z >> 5, x, y, z));
+                    Log("dams: {0},{1}: a wall over {2} blocks of river at {3},{4},{5}, {6} blocks", at[0], at[1], over.a + over.c + 1, x, y, z, wall.Count);
+                    break;
+                }
+            }
+            // LoadSpots keeps its land loaded: from here on only 3 x 3 columns round each wall (5 x 5 for a bomb: a dam is asked about only
+            // where the land round its own block is loaded, and that block may lie in the next column)
+            int keep = cfg.ManyDamsBomb ? 2 : 1;
+            for (int i = 0; i < cfg.ManyDams.Count; i++)
+            {
+                var (sx, sz) = DamSpot(cfg.ManyDams[i]);
+                for (int cx = sx / 32 - 3; cx <= sx / 32 + 3; cx++) for (int cz = sz / 32 - 3; cz <= sz / 32 + 3; cz++)
+                    if (!walls.Any(w => Math.Abs(w.cx - cx) <= keep && Math.Abs(w.cz - cz) <= keep)) api.WorldManager.UnloadChunkColumn(cx, cz);
+            }
+            int own = walls.SelectMany(w => Enumerable.Range(-keep, 2 * keep + 1).SelectMany(a => Enumerable.Range(-keep, 2 * keep + 1).Select(c => (w.cx + a, w.cz + c)))).Distinct().Count();
+            int next = 0, opened = 0, ticks = 0, most = 0;
+            double last = 0;
+            clock.Start();
+            api.Event.RegisterGameTickListener(_ =>
+            {
+                double t = clock.Elapsed.TotalSeconds;
+                if (next < walls.Count && t >= last + cfg.ManyDamsEverySec)
+                {
+                    foreach (var (x, y, z) in walls[next].wall) if (Open(x, y, z)) PlayerPlace(x, y, z, stone);
+                    if (++next == walls.Count) Log("dams: the last of {0} walls stands at {1:0} s", next, t);
+                    last = t;
+                }
+                most = Math.Max(most, Kept());
+                if (++ticks % 10 == 0) Log("dams: {0:0} s, {1} walls, {2} opened: Hydrology keeps {3} chunk columns, {4} loaded beside the {5} of the walls; raised water at each {6}", t, next, opened, Kept(), api.WorldManager.AllLoadedMapchunks.Count - own, own, string.Join(" ", walls.Select(w => Raised(w.x, w.y, w.z))));
+                if (next < walls.Count || t < last + cfg.ManyDamsSec) return;
+                if (opened == walls.Count) { Log("dams: at most {0} chunk columns kept", most); if (cfg.Shutdown) api.Server.ShutDown(); return; }
+                last = t;
+                if (cfg.ManyDamsBomb)
+                {
+                    foreach (var w in walls)
+                    {
+                        int stood = w.wall.Count(c => Solid(c.x, c.y, c.z).Id == stone);
+                        ((IServerWorldAccessor)api.World).CreateExplosion(new BlockPos(w.x, w.y + 1, w.z), EnumBlastType.RockBlast, 8, 1, 0);
+                        opened++;
+                        Log("dams: a bomb at {0},{1},{2} took {3} of the wall's {4} blocks", w.x, w.y + 1, w.z, stood - w.wall.Count(c => Solid(c.x, c.y, c.z).Id == stone), stood);
+                    }
+                }
+                else foreach (var w in walls) { foreach (var (x, y, z) in Enumerable.Reverse(w.wall)) if (Solid(x, y, z).Id == stone) PlayerBreak(x, y, z); opened++; }
+                Log("dams: all opened at {0:0} s", t);
+            }, 1000);
+        }
+
+        void MeasureLand()
+        {
+            var (x, z) = geometry != null ? ToBlock(cfg.LandMemory[0], cfg.LandMemory[1]) : ((int)cfg.LandMemory[0], (int)cfg.LandMemory[1]);
+            var land = new List<(int cx, int cz)>();
+            for (int i = 0; i < (int)cfg.LandMemory[2]; i++) land.Add((x / 32 + i % 16, z / 32 + i / 16));
+            // managed memory after a full collection, and what the process has asked Windows for
+            (double heap, double process) Weigh(string when)
+            {
+                GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+                double heap = GC.GetTotalMemory(true) / 1048576.0, process = System.Diagnostics.Process.GetCurrentProcess().PrivateMemorySize64 / 1048576.0;
+                Log("land: {0}: {1:0.0} MB of objects, {2:0.0} MB of the process, {3} map chunks, {4} chunks loaded", when, heap, process, api.WorldManager.AllLoadedMapchunks.Count, api.WorldManager.AllLoadedChunks.Count);
+                return (heap, process);
+            }
+            int There() => land.Count(c => ba.GetMapChunk(c.cx, c.cz) != null);
+            var start = Weigh("before");
+            int came = 0;
+            bool keep = true;
+            foreach (var (cx, cz) in land) api.WorldManager.LoadChunkColumnPriority(cx, cz, new ChunkLoadOptions { OnLoaded = () => came++ });
+            double full = 0, let = 0;
+            int step = 0;
+            clock.Start();
+            api.Event.RegisterGameTickListener(_ =>
+            {
+                double t = clock.Elapsed.TotalSeconds;
+                if (keep) foreach (var (cx, cz) in land) ba.GetMapChunk(cx, cz)?.MarkFresh();
+                if (step == 0 && came == land.Count) { step = 1; full = t; Log("land: {0} columns loaded in {1:0} s", came, t); }
+                else if (step == 1 && t > full + 15 || step == 2 && t > full + 180)
+                {
+                    var now = Weigh($"{t - full:0} s after the last");
+                    Log("land: {0} of {1} columns there; one weighs {2:0.000} MB of objects, {3:0.000} MB of the process", There(), land.Count, (now.heap - start.heap) / land.Count, (now.process - start.process) / land.Count);
+                    if (++step == 3) { keep = false; let = t; }
+                }
+                else if (step == 3 && (There() == 0 || t > let + 120))
+                {
+                    step = 4;
+                    Log("land: {0} columns there {1:0.0} s after the last time they were kept fresh", There(), t - let);
+                    Weigh("after");
+                    if (cfg.Shutdown) api.Server.ShutDown();
+                }
+            }, 1000);
+        }
+
+        void RebuildDam()
+        {
+            var (cx, cy, cz, half, step) = (cfg.Rebuild[0], cfg.Rebuild[1], cfg.Rebuild[2], cfg.Rebuild[3], cfg.Rebuild[4]);
+            var wall = new List<(int x, int y, int z, int id)>();
+            for (int y = cy - 24; y <= cy + 24; y++) for (int x = cx - half; x <= cx + half; x++) for (int z = cz - half; z <= cz + half; z++)
+                if (Solid(x, y, z) is { Id: not 0 } b && b.Code.Path.Contains(cfg.RebuildCode)) wall.Add((x, y, z, b.Id));
+            if (wall.Count == 0) { Log("rebuild: no block with {0} there", cfg.RebuildCode); if (cfg.Shutdown) api.Server.ShutDown(); return; }
+            // a course from one bank to the other, along the wall's longer side
+            bool alongX = wall.Max(b => b.x) - wall.Min(b => b.x) > wall.Max(b => b.z) - wall.Min(b => b.z);
+            wall = wall.OrderBy(b => b.y).ThenBy(b => alongX ? b.x : b.z).ThenBy(b => alongX ? b.z : b.x).ToList();
+            Log("rebuild: {0} blocks from {1},{2},{3} to {4},{5},{6}: {7}", wall.Count, wall.Min(b => b.x), wall.Min(b => b.y), wall.Min(b => b.z), wall.Max(b => b.x), wall.Max(b => b.y), wall.Max(b => b.z),
+                string.Join(", ", wall.GroupBy(b => b.y).Select(g => $"y {g.Key}: {g.Count()}")));
+            int Raised()
+            {
+                int n = 0;
+                for (int x = cx - 48; x <= cx + 48; x++) for (int z = cz - 48; z <= cz + 48; z++) for (int y = cy + 1; y <= cy + 8; y++)
+                    if (Fluid(x, y, z) is { Id: not 0, LiquidLevel: 7 }) n++;
+                return n;
+            }
+            var rows = new List<object>();
+            Log("rebuild: {0} sources above y {1} as saved", Raised(), cy);
+            foreach (var b in Enumerable.Reverse(wall)) PlayerBreak(b.x, b.y, b.z);
+            clock.Start();
+            int placed = 0, before = 0;
+            double last = 0;
+            bool rose = false;
+            api.Event.RegisterCallback(_ => { before = Raised(); Log("rebuild: the wall goes up again, {0} sources above y {1}", before, cy); }, cfg.RebuildSettleSec * 1000 - 500);
+            api.Event.RegisterGameTickListener(_ =>
+            {
+                if (clock.Elapsed.TotalSeconds < cfg.RebuildSettleSec || placed >= wall.Count) return;
+                var b = wall[placed++];
+                PlayerPlace(b.x, b.y, b.z, b.id);
+                last = clock.Elapsed.TotalSeconds;
+                if (placed == wall.Count) Log("rebuild: last block at {0:0.0} s, {1} sources above y {2}", last, Raised(), cy);
+            }, step);
+            api.Event.RegisterGameTickListener(_ =>
+            {
+                double t = clock.Elapsed.TotalSeconds;
+                if (t < cfg.RebuildSettleSec) return;
+                int n = Raised();
+                rows.Add(new { t = Math.Round(t, 1), placed, raised = n });
+                if (!rose && n > before + 20) { rose = true; Log("rebuild: the water rises at {0:0.0} s, {1:0.0} s after block {2} of {3}", t, t - last, placed, wall.Count); }
+                if (placed < wall.Count || t < last + cfg.RebuildWatchSec) return;
+                File.WriteAllText(Path.Combine(outDir, "rebuild.json"), JsonSerializer.Serialize(rows));
+                Log("rebuild: {0} sources above y {1} at the end", n, cy);
+                if (cfg.Shutdown) api.Server.ShutDown();
+                rows.Clear(); placed = int.MaxValue; last = double.MaxValue / 2;
+            }, 1000);
         }
 
         (int x, int z) LabBase()
@@ -469,8 +757,13 @@ namespace WaterAudit
             int x = I(plan, "x"), z = I(plan, "z");
             int k0 = I(plan, "k0"), k1 = I(plan, "k1"), w0 = I(plan, "w0"), w1 = I(plan, "w1");
             if (s.QueryRiver == "pool") { k0 = -8; k1 = 0; w0 = -4; w1 = s.Width + 3; }
+            // lab_reach: the lower reach only, as wide as it is
+            if (s.QueryRiver == "reach") { k0 = s.UpperLength + 1; w0 = 0; w1 = s.Width - 1; }
             add.Invoke(fake, new object[] { x + k0, z + w0, x + k1, z + w1, s.QueryRapids, s.QuerySlope, s.QueryDischarge });
+            if (s.QueryRiver == "reach") fake.GetType().GetMethod("SetSpan").Invoke(fake, new object[] { I(plan, "wt") - s.Drop, I(plan, "wt") - s.Drop });
             plan["queryRiver"] = s.QueryRiver; plan["queryRapids"] = s.QueryRapids;
+            // for a reload of this run's save (ReloadPlans): the region as registered
+            plan["queryRegion"] = new[] { x + k0, z + w0, x + k1, z + w1 }; plan["querySlope"] = s.QuerySlope; plan["queryDischarge"] = s.QueryDischarge;
             Log("{0}: river query region {1},{2} .. {3},{4} rapids={5}", s.Name, x + k0, z + w0, x + k1, z + w1, s.QueryRapids);
         }
 
@@ -700,7 +993,8 @@ namespace WaterAudit
                 plan["shapeCheck"] = s.ShapeCheck;
                 if (!plan.ContainsKey("depth")) plan["depth"] = s.Depth;
                 if (s.QueryRiver != null) RegisterRiver(s, plan);
-                plan["liquid"] = plan.GetValueOrDefault("liquid") ?? s.Liquid; plan["drop"] = s.Drop; plan["wheel"] = s.Wheel; plan["refillAtSec"] = s.RefillAtSec; plan["spacing"] = s.Spacing; plan["stonesAtSec"] = s.StonesAtSec;
+                plan["liquid"] = plan.GetValueOrDefault("liquid") ?? s.Liquid; plan["drop"] = s.Drop; plan["wheel"] = s.Wheel; plan["wheelAtSec"] = s.WheelAtSec; plan["refillAtSec"] = s.RefillAtSec; plan["spacing"] = s.Spacing; plan["stonesAtSec"] = s.StonesAtSec;
+                plan["clearFluidOnPlace"] = s.ClearFluidOnPlace; plan["placeOnSourceAtSec"] = s.PlaceOnSourceAtSec; plan["placeCell"] = s.PlaceCell;
                 used.Add(((int)plan["x"], (int)plan["z"]));
                 AddSiteChunks((int)plan["x"], (int)plan["z"]);
                 plans.Add(plan);
@@ -734,18 +1028,46 @@ namespace WaterAudit
             Log("ops applied in {0} ms", clock.ElapsedMilliseconds);
             SampleLag("ops");
             SampleStats("ops");
+            ScheduleDumps();
+        }
+
+        List<Dictionary<string, object>> reloaded;
+
+        /// <summary>A run's plan.json, its numbers as int (or double), strings and bools as such; each plan's fake river
+        /// query region (queryRegion) registered again.</summary>
+        List<Dictionary<string, object>> ReadPlans(string path)
+        {
+            List<Dictionary<string, object>> list;
+            try { list = PlanValues.Read(File.ReadAllText(path)); }
+            catch (Exception e) { Mod.Logger.Error("WATERAUDIT reload: {0} could not be read: {1}", path, e); return new(); }
+            foreach (var p in list)
+            {
+                if (PlanValues.Ints(p, "queryRegion") is not { Length: 4 } r) continue;
+                var fake = api.ModLoader.GetModSystem("EarthMap.EarthMapSystem");
+                var add = fake?.GetType().GetMethod("AddRegion");
+                if (add == null) { Mod.Logger.Error("WATERAUDIT {0}: no fake river query to register with", p.GetValueOrDefault("name")); continue; }
+                add.Invoke(fake, new object[] { r[0], r[1], r[2], r[3], PlanValues.Bool(p, "queryRapids"),
+                    PlanValues.Double(p, "querySlope", 0.02), PlanValues.Double(p, "queryDischarge", 100) });
+                Log("{0}: river query region {1},{2} .. {3},{4} registered again", p.GetValueOrDefault("name"), r[0], r[1], r[2], r[3]);
+            }
+            return list;
+        }
+
+        void ScheduleDumps()
+        {
             foreach (int sec in cfg.DumpAtSec)
             {
                 int t = sec;
-                api.Event.RegisterCallback(_ =>
+                api.Event.RegisterCallback(_ => Guard("dump at " + t + " s", () =>
                 {
                     SampleLag("t" + t);
                     SampleStats("t" + t);
-                    foreach (var p in plans) Profile(p, "t" + t);
+                    foreach (var p in plans.ToList()) ProfileOrDrop(p, "t" + t);
                     if (t == cfg.DumpAtSec.Max()) Finish();
-                }, t * 1000);
+                }), t * 1000);
             }
             for (int t = 2; t <= cfg.DumpAtSec.Max(); t += 4) { int tt = t; api.Event.RegisterCallback(_ => SampleWheels(tt), tt * 1000); }
+            for (int t = 1; t <= cfg.DumpAtSec.Max(); t++) { int tt = t; api.Event.RegisterCallback(_ => SampleWheelCells(tt), tt * 1000); }
         }
 
         Dictionary<string, object> FindTrench(int cx, int cz, string liquid, int len, int width)
@@ -980,9 +1302,9 @@ namespace WaterAudit
         // ---------- labs ----------
         // Lab coordinates: k along +x, w along +z, from the lab origin (x, z); the water level Ly is the slab's top layer.
 
-        int I(Dictionary<string, object> p, string k) => (int)p[k];
-        static int X(Dictionary<string, object> p, int k) => (int)p["x"] + k;
-        static int Z(Dictionary<string, object> p, int w) => (int)p["z"] + w;
+        static int I(Dictionary<string, object> p, string k) => PlanValues.Int(p, k);
+        static int X(Dictionary<string, object> p, int k) => PlanValues.Int(p, "x") + k;
+        static int Z(Dictionary<string, object> p, int w) => PlanValues.Int(p, "z") + w;
 
         void SetCell(int x, int y, int z, int solid, int fluid)
         {
@@ -1028,7 +1350,8 @@ namespace WaterAudit
                     for (int y = ly - depth; y <= ly; y++) SetCell(ox + k, y, oz + w, stone, 0);
                     for (int y = ly + 1; y <= ly + 8; y++) SetCell(ox + k, y, oz + w, 0, 0);
                 }
-            int water = api.World.GetBlock(new AssetLocation("game:" + (s.Liquid == "saltwater" ? "saltwater" : "water") + "-still-7")).Id;
+            int water = api.World.GetBlock(new AssetLocation("game:" + (s.Liquid == "saltwater" ? "saltwater" : s.RapidWater ? "rapidwater" : "water") + "-still-7")).Id;
+            p["rapidWater"] = s.RapidWater;
             void Pool(int ka, int kb, int wa, int wb, int y) { for (int k = ka; k <= kb; k++) for (int w = wa; w <= wb; w++) SetCell(ox + k, y, oz + w, 0, water); }
             void Carve(int ka, int kb, int wa, int wb, int ya, int yb) { for (int k = ka; k <= kb; k++) for (int w = wa; w <= wb; w++) for (int y = ya; y <= yb; y++) SetCell(ox + k, y, oz + w, 0, 0); }
             switch (s.Kind)
@@ -1060,7 +1383,7 @@ namespace WaterAudit
                         if (s.Wheel)
                         {
                             int wy = ly - h + 1;
-                            PlaceWheel(s.Name, ox + 8, wy, oz, "north");
+                            if (s.WheelAtSec <= 0) PlaceWheel(s.Name, ox + 8, wy, oz, "north");
                             p["wheelX"] = ox + 8; p["wheelY"] = wy; p["wheelZ"] = oz;
                         }
                         break;
@@ -1095,8 +1418,15 @@ namespace WaterAudit
                         if (s.Wheel)
                         {
                             // axle above the second step: its lower rim sits in the ramp below the second step's edge
-                            PlaceWheel(s.Name, ox + sp + 1, ly, oz, "north");
+                            if (s.WheelAtSec <= 0) PlaceWheel(s.Name, ox + sp + 1, ly, oz, "north");
                             p["wheelX"] = ox + sp + 1; p["wheelY"] = ly; p["wheelZ"] = oz;
+                            if (s.WheelSources != null)
+                            {
+                                var src = api.World.GetBlock(new AssetLocation("game:" + s.WheelSources));
+                                if (src == null || src.Id == 0) throw new InvalidOperationException("unknown WheelSources " + s.WheelSources);
+                                for (int dk = 0; dk <= 2; dk++) SetCell(ox + sp + dk, ly - 1, oz, 0, src.Id);
+                                p["wheelSources"] = s.WheelSources;
+                            }
                         }
                         break;
                     }
@@ -1184,6 +1514,7 @@ namespace WaterAudit
                         for (int d = 0; d < Math.Max(1, s.PoolDepth); d++) Pool(-s.PondSize, -1, -h, h, ly - d);
                         Carve(1, U, 0, wd - 1, ly, ly);
                         Carve(U + 1, U + L, 0, wd - 1, ly - dr, ly);
+                        if (s.RiverFilled) Pool(U + 1, U + L, 0, wd - 1, ly - dr);
                         // Outlet: the lower reach runs on to the lab's edge and off it (a reach that drains on down a slope)
                         if (s.Outlet) Carve(U + L + 1, k1, 0, wd - 1, ly - dr, ly);
                         // the dam's reach keeps its banks (the water it raises needs them)
@@ -1196,6 +1527,9 @@ namespace WaterAudit
                         p["order"] = s.Order;
                         p["damHeight"] = s.DamHeight;
                         p["damStepMs"] = s.DamStepMs;
+                        p["damOpenSec"] = s.DamOpenSec;
+                        p["damBomb"] = s.DamBomb;
+                        p["damOpenAll"] = s.DamOpenAll;
                         break;
                     }
                 case "lab_pond":
@@ -1239,7 +1573,7 @@ namespace WaterAudit
 
         /// <summary>
         /// A break as a player's (rc.8): <see cref="Break"/>, then what the server's break event runs, which BreakBlock
-        /// does not raise: Hydrology's pond release (H2Release.Opened), when this Hydrology has it.
+        /// does not raise: Hydrology's pond release (PondRelease.Opened, H2Release's before R5), when this Hydrology has it.
         /// </summary>
         void PlayerBreak(int x, int y, int z)
         {
@@ -1249,16 +1583,37 @@ namespace WaterAudit
         }
 
         /// <summary>HY-0014: what the server's break and place events run for every player change: H2 forgets its remembered
-        /// answers beside it (H2Filling.ForgetAround), when this Hydrology has it. A lab break stands for a player's.</summary>
+        /// answers beside it (HeldLevels.ForgetAround, H2Filling's before R5), when this Hydrology has it. A lab break stands
+        /// for a player's.</summary>
         void Forget(BlockPos pos)
         {
-            var forget = Type.GetType("Hydrology.Rules.H2Filling, Hydrology")?.GetMethod("ForgetAround", BindingFlags.Public | BindingFlags.Static);
+            var forget = HydrologyMethod("ForgetAround", "HeldLevels", "H2Filling");
             forget?.Invoke(null, new object[] { pos.dimension, pos.X, pos.Y, pos.Z });
+        }
+
+        readonly Dictionary<string, MethodInfo> hydrologyMethods = new();
+
+        /// <summary>A public static Hydrology.Rules method found in the first of its candidate types that has it (R5 moved them;
+        /// the older Hydrology of a paired run keeps the old owner), logged once. Null without Hydrology; with Hydrology loaded
+        /// and no candidate having it the lab fails, since a break or place that skipped the rule would pass unseen.</summary>
+        MethodInfo HydrologyMethod(string name, params string[] owners)
+        {
+            if (hydrologyMethods.TryGetValue(name, out var found)) return found;
+            foreach (var owner in owners)
+            {
+                var m = Type.GetType("Hydrology.Rules." + owner + ", Hydrology")?.GetMethod(name, BindingFlags.Public | BindingFlags.Static);
+                if (m == null) continue;
+                Log("hydrology: {0} is {1}.{0}", name, owner);
+                return hydrologyMethods[name] = m;
+            }
+            if (!api.ModLoader.IsModEnabled("hydrology")) return hydrologyMethods[name] = null;
+            Mod.Logger.Error("WATERAUDIT FAIL: Hydrology is loaded, but none of {0} has a public static {1}", string.Join(", ", owners), name);
+            throw new InvalidOperationException($"Hydrology's {name} is in none of {string.Join(", ", owners)}");
         }
 
         void Release(BlockPos pos)
         {
-            var opened = Type.GetType("Hydrology.Rules.H2Release, Hydrology")?.GetMethod("Opened", BindingFlags.Public | BindingFlags.Static);
+            var opened = HydrologyMethod("Opened", "PondRelease", "H2Release");
             if (opened == null) return;
             if (opened.Invoke(null, new object[] { api.World, pos }) is int n && n > 0)
             {
@@ -1268,21 +1623,77 @@ namespace WaterAudit
         }
 
         /// <summary>A block placed as a player's (rc.9): <see cref="Place"/>, then what the server's place event runs:
-        /// Hydrology's dam rule (H2Release.Placed), when this Hydrology has it.</summary>
-        void PlayerPlace(int x, int y, int z, int id)
+        /// Hydrology's dam rule (DamMarks.Placed, H2Release's before R5), when this Hydrology has it.</summary>
+        /// <summary>A block placed as a player's: <see cref="Place"/>, then the handler the server's place event
+        /// (DidPlaceBlock) runs, Hydrology's ReleaseDriver.OnPlace, so whatever that handler does a lab sees too. An older
+        /// Hydrology without it (before R5) gets what its handler ran: HeldLevels' forget and the dam rule.</summary>
+        void PlayerPlace(int x, int y, int z, int id, Dictionary<string, object> p = null)
         {
-            Place(x, y, z, id);
+            Place(x, y, z, id, p);
+            if (PlaceHandler() is { } h) { h.Invoke(placeDriver, h.GetParameters().Length == 3 ? new object[] { api.World, new BlockPos(x, y, z), PlayerUid } : new object[] { api.World, new BlockPos(x, y, z) }); return; }
             Forget(new BlockPos(x, y, z));
-            var placed = Type.GetType("Hydrology.Rules.H2Release, Hydrology")?.GetMethod("Placed", BindingFlags.Public | BindingFlags.Static);
+            var placed = HydrologyMethod("Placed", "DamMarks", "H2Release");
             placed?.Invoke(null, new object[] { api.World, new BlockPos(x, y, z) });
         }
 
-        void Place(int x, int y, int z, int id)
+        /// <summary>The builder's name in the messages Hydrology sends about a dam (HY-0068); nobody online has it.</summary>
+        const string PlayerUid = "wateraudit";
+        object placeDriver;
+        MethodInfo placeHandler;
+        bool placeHandlerLooked;
+
+        MethodInfo PlaceHandler()
+        {
+            if (placeHandlerLooked) return placeHandler;
+            placeHandlerLooked = true;
+            var sys = api.ModLoader.GetModSystem("Hydrology.HydrologySystem");
+            placeDriver = sys?.GetType().GetField("driver", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(sys);
+            placeHandler = placeDriver?.GetType().GetMethod("OnPlace", BindingFlags.Public | BindingFlags.Instance);
+            Log("hydrology: player placements go through {0}", placeHandler != null ? "ReleaseDriver.OnPlace (the place event's handler)" : "the forget and dam rule directly");
+            return placeHandler;
+        }
+
+        readonly List<object> fluidKept = new();
+        readonly List<Dictionary<string, object>> sourcePlaces = new();
+
+        /// <summary>A block set as a player's placement sets it: the game decides whether the cell's fluid stays (1.23 keeps
+        /// a rapidwater-*-7 source). A plan with clearFluidOnPlace clears it as the lab did before P4.</summary>
+        void Place(int x, int y, int z, int id, Dictionary<string, object> p = null)
         {
             var pos = new BlockPos(x, y, z);
             ba.SetBlock(id, pos);
-            ba.SetBlock(0, pos, BlockLayersAccess.Fluid);
+            if (p != null && PlanValues.Bool(p, "clearFluidOnPlace")) ba.SetBlock(0, pos, BlockLayersAccess.Fluid);
+            else if (Fluid(x, y, z) is { Id: not 0 } f && fluidKept.Count < 1000)
+                fluidKept.Add(new { t = Math.Round(clock.Elapsed.TotalSeconds, 1), name = p?.GetValueOrDefault("name"), x, y, z, solid = Solid(x, y, z).Code?.ToString(), fluid = f.Code.ToString() });
             ba.TriggerNeighbourBlockUpdate(pos);
+        }
+
+        static string FluidName(Block f) => f == null || f.Id == 0 ? "none" : f.Code.ToString();
+        static bool RapidSource(Block f) => f != null && f.Id != 0 && f.FirstCodePart() == "rapidwater" && f.LiquidLevel == 7;
+
+        /// <summary>G3: a player's cobblestone on the lab's source at placeCell, placeOnSourceAtSec after the operation; the
+        /// cell's fluid before, at once, 1 s and 5 s later, and at the end go to places.json.</summary>
+        void PlaceOnSource(Dictionary<string, object> p)
+        {
+            int at = p.ContainsKey("placeOnSourceAtSec") ? I(p, "placeOnSourceAtSec") : 0;
+            if (at <= 0) return;
+            var c = PlanValues.Ints(p, "placeCell") ?? new[] { -4, 0, 0 };
+            int x = X(p, c[0]), y = I(p, "wt") - c[2], z = Z(p, c[1]);
+            api.Event.RegisterCallback(_ =>
+            {
+                var before = Fluid(x, y, z);
+                var rec = new Dictionary<string, object>
+                {
+                    ["name"] = p["name"], ["t"] = Math.Round(clock.Elapsed.TotalSeconds, 1), ["x"] = x, ["y"] = y, ["z"] = z,
+                    ["before"] = FluidName(before), ["rapidSourceBefore"] = RapidSource(before), ["solidBefore"] = Solid(x, y, z).Code?.ToString(),
+                };
+                PlayerPlace(x, y, z, cobble, p);
+                rec["solid"] = Solid(x, y, z).Code?.ToString();
+                rec["after"] = FluidName(Fluid(x, y, z));
+                sourcePlaces.Add(rec);
+                Log("{0}: cobblestone placed on {1} at {2},{3},{4}: fluid now {5}", p["name"], rec["before"], x, y, z, rec["after"]);
+                foreach (int s in new[] { 1, 5 }) api.Event.RegisterCallback(_ => rec["after" + s + "s"] = FluidName(Fluid(x, y, z)), s * 1000);
+            }, at * 1000);
         }
 
         /// <summary>At StonesAtSec puts cobblestone into the cells (as a player would), and breaks it out again 20 s later.</summary>
@@ -1290,7 +1701,7 @@ namespace WaterAudit
         {
             int at = I(p, "stonesAtSec");
             if (at <= 0) return;
-            api.Event.RegisterCallback(_ => { foreach (var (x, y, z) in cells) Place(x, y, z, cobble); Log("{0}: {1} stones placed", p["name"], cells.Count); }, at * 1000);
+            api.Event.RegisterCallback(_ => { foreach (var (x, y, z) in cells) Place(x, y, z, cobble, p); Log("{0}: {1} stones placed", p["name"], cells.Count); }, at * 1000);
             api.Event.RegisterCallback(_ => { foreach (var (x, y, z) in cells) Break(x, y, z); Log("{0}: stones removed", p["name"]); }, (at + 20) * 1000);
         }
 
@@ -1321,7 +1732,7 @@ namespace WaterAudit
                 case "river_poke":
                     {
                         int px = p.ContainsKey("nx") ? I(p, "nx") : x, pz = p.ContainsKey("nz") ? I(p, "nz") : z, y = I(p, "y");
-                        Place(px, y, pz, cobble);
+                        Place(px, y, pz, cobble, p);
                         api.Event.RegisterCallback(_ => { Break(px, y, pz); Log("{0}: block removed again", p["name"]); }, 3000);
                         if ((string)p["kind"] == "fall_poke")
                         {
@@ -1338,7 +1749,7 @@ namespace WaterAudit
                     {
                         int muddy = api.World.GetBlock(new AssetLocation("game:muddygravel"))?.Id ?? cobble;
                         for (int dx = -2; dx <= 2; dx++)
-                            for (int y = Terrain(x + dx, z) + 1; y <= wt; y++) Place(x + dx, y, z, muddy);
+                            for (int y = Terrain(x + dx, z) + 1; y <= wt; y++) Place(x + dx, y, z, muddy, p);
                         Log("{0}: a line of 5 gravel columns left in the river", p["name"]);
                         break;
                     }
@@ -1352,7 +1763,7 @@ namespace WaterAudit
                 case "lab_fall":
                     {
                         // poke the lip so the fall starts, then stones into the curtain at three heights and out again
-                        Place(X(p, 1), ly, Z(p, 1), cobble);
+                        Place(X(p, 1), ly, Z(p, 1), cobble, p);
                         api.Event.RegisterCallback(_ => Break(X(p, 1), ly, Z(p, 1)), 2000);
                         var cells = new List<(int, int, int)>();
                         foreach (int y in new[] { ly, ly - 1, ly - 4 })
@@ -1407,7 +1818,7 @@ namespace WaterAudit
                                 // fill the drop back to 1 block: raise the lower channel's floor to ly - 2
                                 for (int y = ly - h; y <= ly - 2; y++)
                                     for (int k = 7; k <= 20; k++)
-                                        for (int w = 0; w <= 1; w++) Place(X(p, k), y, Z(p, w), cobble);
+                                        for (int w = 0; w <= 1; w++) Place(X(p, k), y, Z(p, w), cobble, p);
                                 Log("{0}: drop filled back to 1 block", p["name"]);
                             }, refill * 1000);
                         break;
@@ -1415,7 +1826,7 @@ namespace WaterAudit
                 case "lab_chute":
                     {
                         // poke the first step like a player (place a block on the ramp spot and take it away again)
-                        Place(X(p, 1), ly, Z(p, 0), cobble);
+                        Place(X(p, 1), ly, Z(p, 0), cobble, p);
                         api.Event.RegisterCallback(_ => { Break(X(p, 1), ly, Z(p, 0)); Log("{0}: block removed again", p["name"]); }, 3000);
                         int refill = I(p, "refillAtSec");
                         if (refill > 0)
@@ -1423,7 +1834,7 @@ namespace WaterAudit
                             {
                                 // fill the first step back in: raise its bed to the pool's floor, so the pool reaches it
                                 for (int k = 1; k <= I(p, "spacing"); k++)
-                                    for (int w = 0; w <= 1; w++) Place(X(p, k), ly - 1, Z(p, w), cobble);
+                                    for (int w = 0; w <= 1; w++) Place(X(p, k), ly - 1, Z(p, w), cobble, p);
                                 Log("{0}: first step filled back in", p["name"]);
                             }, refill * 1000);
                         break;
@@ -1461,18 +1872,42 @@ namespace WaterAudit
                                     int ww = w, yy = y, at = 60000 + (step > 0 ? step * ((y - (wt - I(p, "drop"))) * wdd + w) : 0);
                                     api.Event.RegisterCallback(_ =>
                                     {
-                                        PlayerPlace(X(p, kd), yy, Z(p, ww), cobble);
+                                        PlayerPlace(X(p, kd), yy, Z(p, ww), cobble, p);
                                         if (++placedBlocks == wdd * hd) Log("{0}: dam placed at k={1}, {2} high", p["name"], kd, hd);
                                     }, at);
                                 }
                             // later still, the player takes the dam's top course away again: the raised water drains to the
                             // crest that is left
-                            api.Event.RegisterCallback(_ =>
+                            int openSec = I(p, "damOpenSec"), yt = wt - I(p, "drop") + hd - 1;
+                            bool bomb = (bool)p["damBomb"];
+                            // why a pond keeps its water: the mod writes that to the verbose log only
+                            HydrologyMethod("Opened", "PondRelease")?.DeclaringType.GetField("LogKept")?.SetValue(null, (Action<string>)(l => Log("kept: {0}", l)));
+                            void Draw(string when)
                             {
-                                int yt = wt - I(p, "drop") + hd - 1;
-                                for (int w = 0; w < wdd; w++) PlayerBreak(X(p, kd), yt, Z(p, w));
-                                Log("{0}: dam's top course broken at y={1}", p["name"], yt);
-                            }, 100000);
+                                // # a block, S source, 1-7 flowing, . air; one line per row across, from above the dam's top down to the river's bed
+                                for (int y = yt + 1; y >= wt - I(p, "drop") - 1; y--)
+                                    Log("{0} {1} y={2}: {3}", p["name"], when, y, string.Join(" | ", Enumerable.Range(-4, wdd + 8).Select(w => string.Concat(Enumerable.Range(kd - 6, 13).Select(k =>
+                                        Fluid(X(p, k), y, Z(p, w)) is { LiquidLevel: > 0 } f ? f.LiquidLevel == 7 ? "S" : f.LiquidLevel.ToString() : Solid(X(p, k), y, Z(p, w)).Id == 0 ? "." : "#")))));
+                            }
+                            if (openSec > 0) foreach (int after in new[] { 1, 20 }) api.Event.RegisterCallback(_ => Draw("+" + after + " s"), (openSec + after) * 1000 - 500);
+                            if (openSec > 0) api.Event.RegisterCallback(_ =>
+                            {
+                                if (bomb) ((IServerWorldAccessor)api.World).CreateExplosion(new BlockPos(X(p, kd), yt, Z(p, 0)), EnumBlastType.RockBlast, 4, 1, 0);
+                                else for (int d = 0; d < ((bool)p["damOpenAll"] ? hd : 1); d++) for (int w = 0; w < wdd; w++) PlayerBreak(X(p, kd), yt - d, Z(p, w));
+                                Log("{0}: dam {1}, its top at y={2}, {3} of its {4} blocks left", p["name"], bomb ? "blown up" : "broken", yt,
+                                    Enumerable.Range(0, wdd).Sum(w => Enumerable.Range(0, hd).Count(d => Solid(X(p, kd), yt - d, Z(p, w)).Id == cobble)), wdd * hd);
+                            }, openSec * 1000);
+                            for (int t = 50; t <= cfg.DumpAtSec.Max(); t += 10)
+                            {
+                                int tt = t;
+                                api.Event.RegisterCallback(_ =>
+                                {
+                                    int n = 0;
+                                    for (int k = I(p, "upper") + 1; k < kd; k++) for (int w = 0; w < wdd; w++) for (int y = wt - I(p, "drop") + 1; y <= yt; y++)
+                                        if (Fluid(X(p, k), y, Z(p, w)) is { LiquidLevel: 7, LiquidCode: "water" }) n++;
+                                    Log("{0}: {1} s: raised water {2}", p["name"], tt, n);
+                                }, tt * 1000);
+                            }
                         }
                         break;
                     }
@@ -1525,6 +1960,9 @@ namespace WaterAudit
                     }
             }
             p["broken"] = broken;
+            PlaceOnSource(p);
+            int wheelAt = p.ContainsKey("wheelAtSec") ? I(p, "wheelAtSec") : 0;
+            if (wheelAt > 0) api.Event.RegisterCallback(_ => PlaceWheel((string)p["name"], I(p, "wheelX"), I(p, "wheelY"), I(p, "wheelZ"), "north"), wheelAt * 1000);
             Log("{0}: applied, {1} blocks broken", p["name"], broken);
         }
 
@@ -1563,7 +2001,183 @@ namespace WaterAudit
             rcc.CurrentCompletedStage = rcc.Stages.Length - 1;
             be.MarkDirty(true);
             wheels.Add((name, pos));
+            Watch(name, pos);
             Log("{0}: wheel {1} at {2},{3},{4} complete={5}", name, block.Code, x, y, z, rc.IsComplete);
+        }
+
+        // ---------- per-cell counters around wheels (P4, for G3 and G4) ----------
+
+        /// <summary>The box watched around a wheel's axle: the rim, its driving cells' faces and their downward paths.</summary>
+        const int WatchR = 6, WatchDown = 6, WatchUp = 2;
+        // touches: the wheel's ReplaceRapidWater calls; converted and filled: cells its CheckWater turned from rapid to
+        // ordinary water, or filled from empty (a call also returns true on ordinary water, changing nothing)
+        const int Changes = 0, Flips = 1, Updates = 2, Touches = 3, Converted = 4, Filled = 5;
+        static readonly string[] CounterNames = { "changes", "flips", "updates", "touches", "converted", "filled" };
+
+        sealed class WheelWatch
+        {
+            public string Name;
+            public BlockPos Pos;
+            public int[] Prev;
+            public int[][] Counts = new int[CounterNames.Length][];
+        }
+
+        readonly List<WheelWatch> watches = new();
+        readonly List<object> wheelSeries = new();
+        static WaterAuditSystem active;
+        Harmony harmony;
+
+        static int Size => (2 * WatchR + 1) * (2 * WatchR + 1) * (WatchDown + WatchUp + 1);
+
+        static int Index(WheelWatch w, BlockPos p)
+        {
+            int dx = p.X - w.Pos.X, dy = p.Y - w.Pos.Y, dz = p.Z - w.Pos.Z;
+            if (p.dimension != w.Pos.dimension || Math.Abs(dx) > WatchR || Math.Abs(dz) > WatchR || dy < -WatchDown || dy > WatchUp) return -1;
+            return ((dy + WatchDown) * (2 * WatchR + 1) + dz + WatchR) * (2 * WatchR + 1) + dx + WatchR;
+        }
+
+        static (int dx, int dy, int dz) Offset(int i)
+        {
+            int n = 2 * WatchR + 1;
+            return (i % n - WatchR, i / (n * n) - WatchDown, i / n % n - WatchR);
+        }
+
+        void Watch(string name, BlockPos pos)
+        {
+            var w = new WheelWatch { Name = name, Pos = pos.Copy(), Prev = new int[Size] };
+            for (int k = 0; k < CounterNames.Length; k++) w.Counts[k] = new int[Size];
+            ForCells(w, (i, p) => w.Prev[i] = ba.GetBlock(p, BlockLayersAccess.Fluid).Id);
+            if (watches.Count == 0)
+            {
+                active = this;
+                PatchCounters();
+                api.Event.RegisterGameTickListener(_ => PollWatches(), 20);
+            }
+            watches.Add(w);
+        }
+
+        static void ForCells(WheelWatch w, Action<int, BlockPos> act)
+        {
+            var p = new BlockPos(w.Pos.dimension);
+            for (int dy = -WatchDown; dy <= WatchUp; dy++)
+                for (int dz = -WatchR; dz <= WatchR; dz++)
+                    for (int dx = -WatchR; dx <= WatchR; dx++)
+                    {
+                        p.Set(w.Pos.X + dx, w.Pos.Y + dy, w.Pos.Z + dz);
+                        act(Index(w, p), p);
+                    }
+        }
+
+        /// <summary>Every tick: a cell whose fluid block changed counts a change; water to rapid water or back, a flip.</summary>
+        void PollWatches()
+        {
+            foreach (var w in watches)
+                ForCells(w, (i, p) =>
+                {
+                    var now = ba.GetBlock(p, BlockLayersAccess.Fluid);
+                    int was = w.Prev[i];
+                    if (now.Id == was) return;
+                    w.Counts[Changes][i]++;
+                    if (was != 0 && now.Id != 0)
+                    {
+                        string a = api.World.Blocks[was].FirstCodePart(), b = now.FirstCodePart();
+                        if (a != b && (a == "rapidwater" || b == "rapidwater") && (a == "water" || b == "water")) w.Counts[Flips][i]++;
+                    }
+                    w.Prev[i] = now.Id;
+                });
+        }
+
+        static void Count(BlockPos pos, int counter)
+        {
+            var self = active;
+            if (self == null || pos == null) return;
+            foreach (var w in self.watches)
+            {
+                int i = Index(w, pos);
+                if (i >= 0) w.Counts[counter][i]++;
+            }
+        }
+
+        // vanilla's delayed liquid update on a cell, and the wheel's rapid-to-ordinary replacement (1.22.7 and 1.23)
+        static void UpdatePrefix(BlockPos pos) => Count(pos, Updates);
+        static void TouchPrefix(BlockPos pos) => Count(pos, Touches);
+
+        static void CheckPrefix(BEBehaviorMPWaterWheel __instance, out int[] __state)
+        {
+            __state = null;
+            var w = active?.watches.FirstOrDefault(v => v.Pos.Equals(__instance.Pos));
+            if (w == null) return;
+            var ids = new int[Size];
+            var ba = active.ba;
+            ForCells(w, (i, p) => ids[i] = ba.GetBlock(p, BlockLayersAccess.Fluid).Id);
+            __state = ids;
+        }
+
+        static void CheckPostfix(BEBehaviorMPWaterWheel __instance, int[] __state)
+        {
+            var self = active;
+            var w = __state == null ? null : self?.watches.FirstOrDefault(v => v.Pos.Equals(__instance.Pos));
+            if (w == null) return;
+            var blocks = self.api.World.Blocks;
+            ForCells(w, (i, p) =>
+            {
+                int now = self.ba.GetBlock(p, BlockLayersAccess.Fluid).Id, was = __state[i];
+                if (now == was) return;
+                if (was == 0) w.Counts[Filled][i]++;
+                else if (now != 0 && blocks[was].FirstCodePart() == "rapidwater" && blocks[now].FirstCodePart() == "water") w.Counts[Converted][i]++;
+            });
+        }
+
+        void PatchCounters()
+        {
+            harmony = new Harmony("wateraudit.wheelcells");
+            var update = AccessTools.Method(typeof(BlockBehaviorFiniteSpreadingLiquid), "OnDelayedWaterUpdateCheck");
+            var touch = AccessTools.Method(typeof(BEBehaviorMPWaterWheel), "ReplaceRapidWater", new[] { typeof(BlockPos) });
+            // first, so a prefix of Hydrology's that skips the original cannot hide the call
+            if (update != null) harmony.Patch(update, prefix: new HarmonyMethod(typeof(WaterAuditSystem), nameof(UpdatePrefix)) { priority = Priority.First });
+            else Mod.Logger.Error("WATERAUDIT wheel cells: OnDelayedWaterUpdateCheck not found, no update counts");
+            if (touch != null) harmony.Patch(touch, prefix: new HarmonyMethod(typeof(WaterAuditSystem), nameof(TouchPrefix)) { priority = Priority.First });
+            else Mod.Logger.Error("WATERAUDIT wheel cells: ReplaceRapidWater not found, no touch counts");
+            var check = AccessTools.Method(typeof(BEBehaviorMPWaterWheel), "CheckWater");
+            // last, after H8's postfix (which changes only flowRate), so every cell the wheel changed is seen
+            if (check != null) harmony.Patch(check, prefix: new HarmonyMethod(typeof(WaterAuditSystem), nameof(CheckPrefix)) { priority = Priority.First },
+                postfix: new HarmonyMethod(typeof(WaterAuditSystem), nameof(CheckPostfix)) { priority = Priority.Last });
+            else Mod.Logger.Error("WATERAUDIT wheel cells: CheckWater not found, no converted or filled counts");
+        }
+
+        public override void Dispose()
+        {
+            harmony?.UnpatchAll(harmony.Id);
+            if (active == this) active = null;
+        }
+
+        /// <summary>Once a second: each wheel's flowRate and its cells' counts so far.</summary>
+        void SampleWheelCells(int t)
+        {
+            foreach (var w in watches)
+            {
+                var wb = ba.GetBlockEntity(w.Pos)?.GetBehavior<BEBehaviorMPWaterWheel>();
+                var row = new Dictionary<string, object> { ["t"] = t, ["name"] = w.Name, ["flowRate"] = wb == null ? -1f : (float)FlowRate.GetValue(wb), ["sources"] = wb == null ? -1 : (int)SourceCount.GetValue(wb) };
+                for (int k = 0; k < CounterNames.Length; k++) row[CounterNames[k]] = w.Counts[k].Sum();
+                wheelSeries.Add(row);
+            }
+        }
+
+        void WriteWheelCells()
+        {
+            if (watches.Count == 0) return;
+            var cells = watches.ToDictionary(w => w.Name, w => Enumerable.Range(0, Size)
+                .Where(i => CounterNames.Select((_, k) => w.Counts[k][i]).Any(n => n > 0))
+                .Select(i =>
+                {
+                    var (dx, dy, dz) = Offset(i);
+                    var row = new Dictionary<string, object> { ["dx"] = dx, ["dy"] = dy, ["dz"] = dz };
+                    for (int k = 0; k < CounterNames.Length; k++) row[CounterNames[k]] = w.Counts[k][i];
+                    row["fluid"] = FluidName(api.World.Blocks[w.Prev[i]]);
+                    return row;
+                }).ToList());
+            var box = new { r = WatchR, down = WatchDown, up = WatchUp };
+            File.WriteAllText(Path.Combine(outDir, "wheelcells.json"), JsonSerializer.Serialize(new { box, series = wheelSeries, cells }, new JsonSerializerOptions { WriteIndented = true }));
         }
 
         void SampleWheels(int t)
@@ -1928,6 +2542,11 @@ namespace WaterAudit
 
         void Finish()
         {
+            // first, so a later failure here does not lose it: the drains save Hydrology would write now (the world saves
+            // it again at shutdown)
+            var save = Type.GetType("Hydrology.Rules.PondDrains, Hydrology")?.GetMethod("Save", BindingFlags.Public | BindingFlags.Static);
+            if (save?.Invoke(null, null) is byte[] drains) File.WriteAllBytes(Path.Combine(outDir, "drains-end.bin"), drains);
+            else if (api.ModLoader.IsModEnabled("hydrology")) Mod.Logger.Error("WATERAUDIT drains-end.bin: Hydrology's PondDrains.Save was not found");
             WriteAreas("area-end.json");
             if (cfg.PlanAreaRadius > 0)
             {
@@ -1942,6 +2561,9 @@ namespace WaterAudit
             File.WriteAllText(Path.Combine(outDir, "plan.json"), JsonSerializer.Serialize(plans, opts));
             File.WriteAllText(Path.Combine(outDir, "profiles.json"), JsonSerializer.Serialize(profiles, opts));
             File.WriteAllText(Path.Combine(outDir, "wheels.json"), JsonSerializer.Serialize(wheelLog, opts));
+            WriteWheelCells();
+            foreach (var rec in sourcePlaces) rec["end"] = FluidName(Fluid(I(rec, "x"), I(rec, "y"), I(rec, "z")));
+            File.WriteAllText(Path.Combine(outDir, "places.json"), JsonSerializer.Serialize(new { onSource = sourcePlaces, fluidKept }, opts));
             File.WriteAllText(Path.Combine(outDir, "lag.json"), JsonSerializer.Serialize(lagLog, opts));
             File.WriteAllText(Path.Combine(outDir, "stats.json"), JsonSerializer.Serialize(statsLog, opts));
             // debug builds of Hydrology count updates per cell: the 40 busiest, with the water around them

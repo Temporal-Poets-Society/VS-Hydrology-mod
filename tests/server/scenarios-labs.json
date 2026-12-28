@@ -60,5 +60,5 @@
   {"Name": "lab_step_sill", "Kind": "lab_step", "Offset": [0, 540]},
   {"Name": "lab_step_touching", "Kind": "lab_step", "Touching": true, "Offset": [80, 540]},
   {"Name": "lab_chute_sill", "Kind": "lab_chute", "Spacing": 3, "Offset": [160, 540]},
-  {"Name": "lab_stepchannel", "Kind": "lab_stepchannel", "Offset": [240, 540]}
+  {"Name": "lab_stepchannel_b", "Kind": "lab_stepchannel", "Offset": [240, 540]}
 ]

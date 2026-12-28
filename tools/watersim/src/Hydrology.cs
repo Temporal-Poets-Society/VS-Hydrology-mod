@@ -22,6 +22,7 @@ namespace WaterSim
 
         void AfterUpdate(int x, int y, int z, int before, bool multiply = true)
         {
+            if (AfterOverride != null && AfterOverride(x, y, z, before)) return;
             int b = Fl(x, y, z);
             if (R.WakeLowerSides && b != 0)
                 for (int h = 0; h < 4; h++)

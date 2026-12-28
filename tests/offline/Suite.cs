@@ -7,7 +7,7 @@ using WaterSim;
 
 namespace Issue20Tests
 {
-    public static class Suite
+    public static partial class Suite
     {
         static int checks, failures;
         static void Check(bool ok, string name)
@@ -16,56 +16,119 @@ namespace Issue20Tests
             if (!ok) { failures++; Console.WriteLine("FAIL " + name); }
         }
 
-        public static int Main()
+        public static int Main(string[] args)
         {
-            WorldOptions();
+            // K1: --probe <file> writes one hash per top-level case (Probe.cs)
+            string probe = args.Length == 2 && args[0] == "--probe" ? args[1] : null;
+            // --case <name>: only the cases of that name, while one is written; the whole suite is the check
+            if (args.Length == 2 && args[0] == "--case") Probe.Only = args[1];
+            if (args.Length > 0 && probe == null && Probe.Only == null) { Console.WriteLine("usage: Issue20 [--probe <file> | --case <name>]"); return 2; }
+            // not a probe case: it only reads the statics, before any case changes them
+            ConfigDefaultsCase();
+            Probe.Case("WorldOptions", WorldOptions);
             foreach (string bed in new[] { "hump", "pit", "stairs" })
             foreach (int kind in new[] { F.Salt, F.Water })
             foreach (int width in new[] { 2, 6 })
             foreach (bool mass in new[] { true, false })
-                Canal(bed, kind, width, mass, query: true, expectFull: true);
+                CanalCase(bed, kind, width, mass, query: true, expectFull: true);
             // Salt water also works without Earth; fresh water without a geography query keeps the old safeguards.
-            Canal("pit", F.Salt, 6, true, query: false, expectFull: true);
-            Canal("pit", F.Water, 6, true, query: false, expectFull: false);
-            Canal("pit", F.Water, 6, true, query: true, expectFull: false, river: true);
+            CanalCase("pit", F.Salt, 6, true, query: false, expectFull: true);
+            CanalCase("pit", F.Water, 6, true, query: false, expectFull: false);
+            CanalCase("pit", F.Water, 6, true, query: true, expectFull: false, river: true);
             foreach (int kind in new[] { F.Salt, F.Water })
             {
-                Canal("pit", kind, 1, true, query: true, expectFull: false);
-                Canal("pit", kind, 6, true, query: true, expectFull: false, vessels: false);
-                Canal("pit", kind, 6, true, query: true, expectFull: false, fill: false);
-                Canal("pit", kind, 6, true, query: true, expectFull: true, vessels: false, flooding: true);
-                Canal("pit", kind, 6, true, query: true, expectFull: false, flooding: false);
-                Canal("pit", kind, 6, true, query: true, expectFull: false, fill: false, flooding: true);
+                CanalCase("pit", kind, 1, true, query: true, expectFull: false);
+                CanalCase("pit", kind, 6, true, query: true, expectFull: false, vessels: false);
+                CanalCase("pit", kind, 6, true, query: true, expectFull: false, fill: false);
+                CanalCase("pit", kind, 6, true, query: true, expectFull: true, vessels: false, flooding: true);
+                CanalCase("pit", kind, 6, true, query: true, expectFull: false, flooding: false);
+                CanalCase("pit", kind, 6, true, query: true, expectFull: false, fill: false, flooding: true);
             }
-            Canal("pit", F.Water, 6, true, query: true, expectFull: false, river: true, flooding: true);
-            DirectGuards();
-#if !BASELINE
-            // (run.ps1 -Baseline builds the suite against an older H2Filling.cs, which has none of these)
-            PocketCases();
-            BarrierCases();
-            HeldCases();
-            HeldTrenchAndLongCanal();
-            PondCases();
-            ReleaseCases();
-            DamCases();
-            BasinCases();
-            LoadedLandCases();
-            SaveLoadCases();
-            LinkedSearchCases();
-            H4H7Cases();
-            PoolOverDrainCase();
-            LargeBodyCase();
-            DriverCase();
-            FloodingKeyCase();
-            LongPoolCase();
-            StepsUpstreamCase();
-            AllocCases();
-#endif
-            RiverRegressions();
-#if !BASELINE
-            RiverDamCases();
-            RiverFlowDamCases();
-#endif
+            CanalCase("pit", F.Water, 6, true, query: true, expectFull: false, river: true, flooding: true);
+            Probe.Case("DirectGuards", DirectGuards);
+            Probe.Case("PocketCases", PocketCases);
+            Probe.Case("BarrierCases", BarrierCases);
+            Probe.Case("HeldCases", HeldCases);
+            Probe.Case("HeldTrenchAndLongCanal", HeldTrenchAndLongCanal);
+            Probe.Case("PondCases", PondCases);
+            Probe.Case("ReleaseCases", ReleaseCases);
+            Probe.Case("DamCases", DamCases);
+            Probe.Case("BasinCases", BasinCases);
+            Probe.Case("LoadedLandCases", LoadedLandCases);
+            Probe.Case("SaveLoadCases", SaveLoadCases);
+            Probe.Case("LinkedSearchCases", LinkedSearchCases);
+            Probe.Case("H4H7Cases", H4H7Cases);
+            Probe.Case("PoolOverDrainCase", PoolOverDrainCase);
+            Probe.Case("LargeBodyCase", LargeBodyCase);
+            Probe.Case("DriverCase", DriverCase);
+            Probe.Case("FloodingKeyCase", FloodingKeyCase);
+            Probe.Case("LongPoolCase", () => WithoutStreams(LongPoolCase));
+            Probe.Case("StepsUpstreamCase", StepsUpstreamCase);
+            Probe.Case("AllocCases", AllocCases);
+            Probe.Case("RiverRegressions", RiverRegressions);
+            Probe.Case("RiverDamCases", RiverDamCases);
+            Probe.Case("RiverFlowDamCases", RiverFlowDamCases);
+            // gate K's coverage condition (CoverageCases.cs)
+            Probe.Case("HeldFedChannelCase", HeldFedChannelCase);
+            Probe.Case("HeldSupplyCase", HeldSupplyCase);
+            Probe.Case("HeldMemoCapsCase", HeldMemoCapsCase);
+            Probe.Case("HeldRetryCase", HeldRetryCase);
+            Probe.Case("DamPoolLowFlowCase", DamPoolLowFlowCase);
+            Probe.Case("DamPoolStopCase", DamPoolStopCase);
+            Probe.Case("ReleaseReachCase", ReleaseReachCase);
+            Probe.Case("PendingDrainRetryCase", PendingDrainRetryCase);
+            // F1 (DamWaitCases.cs): the cases it adds, after the 72 of hy-baseline-2
+            Probe.Case("DamWaitUnboundCase", DamWaitUnboundCase);
+            Probe.Case("DamWaitBrokenCase", DamWaitBrokenCase);
+            Probe.Case("DamWaitCapCase", DamWaitCapCase);
+            Probe.Case("DamMarkCannotAskCase", DamMarkCannotAskCase);
+            Probe.Case("DamWaitEmptyMarksCase", DamWaitEmptyMarksCase);
+            Probe.Case("DamPoolCannotAskCase", DamPoolCannotAskCase);
+            Probe.Case("DamQueueFullCase", () => WithoutStreams(DamQueueFullCase));
+            Probe.Case("DamDeadlineCase", () => WithoutStreams(DamDeadlineCase));
+            // F2 (SearchResetCases.cs): last, so the older cases keep their hashes
+            Probe.Case("SearchResetCase", SearchResetCase);
+            // P6 (WheelCellCases.cs): added after the older cases
+            Probe.Case("WheelCellsCase", WheelCellsCase);
+            Probe.Case("RapidPlaceCase", RapidPlaceCase);
+            // HY-0031 (SteppedRiverDamCases.cs)
+            Probe.Case("SteppedRiverDamCases", SteppedRiverDamCases);
+            // HY-0050 (DamStreamCases.cs)
+            Probe.Case("DamStreamCases", DamStreamCases);
+            Probe.Case("LakeChannelCases", LakeChannelCases);
+            Probe.Case("SoilDamCases", SoilDamCases);
+            Probe.Case("SoilDamStepsCase", SoilDamStepsCase);
+            Probe.Case("DamPlanBudgetCase", DamPlanBudgetCase);
+            Probe.Case("WideLakeCase", WideLakeCase);
+            Probe.Case("PoolRetryListCase", PoolRetryListCase);
+            Probe.Case("DamTurnsCase", DamTurnsCase);
+            Probe.Case("PondDitchCase", PondDitchCase);
+            // HY-0052 (DamLakeCases.cs)
+            Probe.Case("DamLakeCases", DamLakeCases);
+            Probe.Case("DamLakeEdgeCases", DamLakeEdgeCases);
+            Probe.Case("NarrowDamCases", NarrowDamCases);
+            Probe.Case("DamReviewCases", DamReviewCases);
+            Probe.Case("BuriedDamCases", BuriedDamCases);
+            // the backlog round (DamRoundCases.cs)
+            Probe.Case("DamHoleCases", DamHoleCases);
+            Probe.Case("DamFarFrontCase", DamFarFrontCase);
+            Probe.Case("DamSoonCases", DamSoonCases);
+            Probe.Case("LandLoaderCases", LandLoaderCases);
+            Probe.Case("DamLakeTicksCase", DamLakeTicksCase);
+            Probe.Case("RapidRemovalCases", RapidRemovalCases);
+            Probe.Case("DamNearRestartCase", DamNearRestartCase);
+            Probe.Case("DamTakenDownCase", DamTakenDownCase);
+            Probe.Case("DamFilledFirstCase", DamFilledFirstCase);
+            Probe.Case("DrainRefillCase", DrainRefillCase);
+            Probe.Case("DamOnStepCase", DamOnStepCase);
+            Probe.Case("DamPierCases", DamPierCases);   // HY-0069
+            Probe.Case("DamPlacesCases", DamPlacesCases);
+            Probe.Case("DamLandCases", DamLandCases);   // HY-0067
+            Probe.Case("DamBlastCases", DamBlastCases); // HY-0070
+            Probe.Case("DamBombCases", DamBombCases);   // HY-0071
+            // R5 (CoverageCases.cs): after the probe cases, so their hashes stay those of batch 1
+            PlacedReleaseOffCase();
+            if (probe != null) Probe.Write(probe);
             Console.WriteLine($"{checks - failures}/{checks} checks passed; {failures} failed");
             return failures == 0 ? 0 : 1;
         }
@@ -110,6 +173,11 @@ namespace Issue20Tests
             "pit" => x >= 18 && x <= 24 ? 4 : 6,
             _ => x < 18 ? 8 : x < 25 ? 6 : 4,
         };
+
+        static void CanalCase(string bed, int kind, int width, bool mass, bool query, bool expectFull,
+            bool river = false, bool vessels = true, bool fill = true, bool? flooding = null) =>
+            Probe.Case($"Canal bed={bed} kind={kind} width={width} mass={mass} query={query} full={expectFull} river={river} vessels={vessels} fill={fill} flooding={flooding?.ToString() ?? "null"}",
+                () => Canal(bed, kind, width, mass, query, expectFull, river, vessels, fill, flooding));
 
         static void Canal(string bed, int kind, int width, bool mass, bool query, bool expectFull,
             bool river = false, bool vessels = true, bool fill = true, bool? flooding = null)
@@ -227,7 +295,6 @@ namespace Issue20Tests
             Check(!H2Filling.TryFill(world, new BlockPos(5, 4, 4, 1), world.Fluid(p)), "fresh basin requires geography in its dimension");
         }
 
-#if !BASELINE
         /// <summary>
         /// 0.6.2's enclosed pockets (H2Filling.Pockets), called directly: a region of flowing water on the ground at one
         /// level, walled in, with a source beside the cell asked. The region fills when it is enclosed and has at most 128
@@ -470,9 +537,7 @@ namespace Issue20Tests
             EarthRiverQuery.Active = false;
             EarthRiverQuery.IsRiver = _ => false;
         }
-#endif
 
-#if !BASELINE
         /// <summary>
         /// HY-0007 (decision 0006): a pond on high ground whose rim is broken. A pond 7 x 7 x 2 (98 sources) in a mound
         /// whose top is 4 above a walled lowland, the rim broken 2 wide at the pond's level: the lowland is a closed hollow
@@ -489,7 +554,7 @@ namespace Issue20Tests
             int fresh = F.Make(F.Water, F.Still, 7);
             foreach (var (shape, factor) in new[] { ("hollow", 0), ("hollow", 2), ("flat", 2), ("lake", 2) })
             {
-                H2Filling.SupplyFactor = factor;
+                HeldLevels.SupplyFactor = factor;
                 H2Filling.ResetWorld();
                 var w = new World(50, 14, 30);
                 w.FillSolid(0, 0, 0, 49, 3, 29);
@@ -523,13 +588,11 @@ namespace Issue20Tests
                 else Check(outside == 0, name + $": no source outside the pond ({outside})");
                 Console.WriteLine($"{name}: {outside} sources outside, updates={sim.Updates}");
             }
-            H2Filling.SupplyFactor = 2;
+            HeldLevels.SupplyFactor = 2;
             H2Filling.ResetWorld();
             EarthRiverQuery.Active = false;
         }
-#endif
 
-#if !BASELINE
         /// <summary>
         /// H2 release (rc.8, decision 0007): the pond of <see cref="PondCases"/>, its rim broken 2 wide at its surface, each
         /// break followed by the server's break event. Hollow: the top layer (49) collects at the lowland's floor, the
@@ -543,10 +606,10 @@ namespace Issue20Tests
         {
             H2Filling.Enabled = true;
             H2Filling.Vessels = false;
-            H2Filling.SupplyFactor = 2;
-            H2Release.Enabled = true;
-            H2Release.DrainRate = 0;
-            H2Release.ResetWorld();
+            HeldLevels.SupplyFactor = 2;
+            PondRelease.Enabled = true;
+            PondDrains.DrainRate = 0;
+            PondDrains.ResetWorld();
             H2Filling.ResetWorld();
             EarthRiverQuery.Active = true;
             EarthRiverQuery.IsRiver = _ => false;
@@ -566,10 +629,10 @@ namespace Issue20Tests
             var g = new GameWorld(sim);
             g.Config.Flooding = true;
             sim.BreakBlock(20, 5, 4);
-            int moved = H2Release.Opened(g, new BlockPos(20, 5, 4));
+            int moved = PondRelease.Opened(g, new BlockPos(20, 5, 4));
             sim.BreakBlock(20, 5, 5);
-            moved += H2Release.Opened(g, new BlockPos(20, 5, 5));
-            H2Release.RunAll(g);
+            moved += PondRelease.Opened(g, new BlockPos(20, 5, 5));
+            PondDrains.RunAll(g);
             sim.Settle(600_000, 3_000_000);
             int upNow = 0, downAbove = 0, lowland = 0;
             for (int x = 1; x <= 19; x++) for (int z = 4; z <= 5; z++) if (F.IsSource(w.Get(x, 5, z))) upNow++;
@@ -580,8 +643,8 @@ namespace Issue20Tests
             Check(downAbove == 0, $"dam: the reach below does not rise ({downAbove})");
             Check(lowland >= up && lowland <= up + 160, $"dam: the water runs along the reach below and collects in the lowland ({lowland} for {up})");
             Console.WriteLine($"dam: moved {moved}, {upNow} upstream over the crest, {downAbove} over the reach below, {lowland} in the lowland");
-            H2Release.DrainRate = 1;
-            H2Release.ResetWorld();
+            PondDrains.DrainRate = 1;
+            PondDrains.ResetWorld();
             EarthRiverQuery.Active = false;
             H2Filling.ResetWorld();
         }
@@ -592,15 +655,15 @@ namespace Issue20Tests
         {
             H2Filling.Enabled = true;
             H2Filling.Vessels = false;
-            H2Filling.SupplyFactor = 2;
-            H2Release.Enabled = true;
-            H2Release.DrainRate = 0;
+            HeldLevels.SupplyFactor = 2;
+            PondRelease.Enabled = true;
+            PondDrains.DrainRate = 0;
             EarthRiverQuery.Active = true;
             EarthRiverQuery.IsRiver = _ => false;
             int fresh = F.Make(F.Water, F.Still, 7);
             foreach (var shape in new[] { "pit", "pit-small", "pit-deep", "valley", "valley-loaded" })
             {
-                H2Release.ResetWorld();
+                PondDrains.ResetWorld();
                 H2Filling.ResetWorld();
                 var w = new World(50, 14, 30);
                 w.FillSolid(0, 0, 0, 49, 3, 29);
@@ -641,16 +704,16 @@ namespace Issue20Tests
                 if (deep)
                 {
                     sim.BreakBlock(x1, 6, 15);
-                    moved = H2Release.Opened(g, new BlockPos(x1, 6, 15));
+                    moved = PondRelease.Opened(g, new BlockPos(x1, 6, 15));
                 }
                 else
                 {
                     sim.BreakBlock(x1, 7, 15);
-                    moved = H2Release.Opened(g, new BlockPos(x1, 7, 15));
+                    moved = PondRelease.Opened(g, new BlockPos(x1, 7, 15));
                     sim.BreakBlock(x1, 7, 16);
-                    moved += H2Release.Opened(g, new BlockPos(x1, 7, 16));
+                    moved += PondRelease.Opened(g, new BlockPos(x1, 7, 16));
                 }
-                H2Release.RunAll(g);
+                PondDrains.RunAll(g);
                 g.Unloaded = null;
                 string name = $"basin {shape} ({pond} sources)";
                 Check(sim.Settle(600_000, 3_000_000), name + ": settles");
@@ -692,8 +755,8 @@ namespace Issue20Tests
                 }
                 Console.WriteLine($"{name}: moved {moved}, {inPond} in the pond, {inPit} in the pit, {near} near, {far} far, {absorbed} ran off, updates={sim.Updates}");
             }
-            H2Release.DrainRate = 1;
-            H2Release.ResetWorld();
+            PondDrains.DrainRate = 1;
+            PondDrains.ResetWorld();
             EarthRiverQuery.Active = false;
             H2Filling.ResetWorld();
         }
@@ -708,9 +771,9 @@ namespace Issue20Tests
         {
             H2Filling.Enabled = true;
             H2Filling.Vessels = true;
-            H2Filling.SupplyFactor = 2;
-            H2Release.Enabled = true;
-            H2Release.DrainRate = 0;
+            HeldLevels.SupplyFactor = 2;
+            PondRelease.Enabled = true;
+            PondDrains.DrainRate = 0;
             int fresh = F.Make(F.Water, F.Still, 7);
             const int z0 = 37, z1 = 42, damX = 65, surface = 9;
             foreach (int highCase in new[] { 1, 2, -1 })
@@ -718,7 +781,7 @@ namespace Issue20Tests
                 // -1: the dam stands already (built at once, as WorldEdit did in game) and one crest block is placed by hand
                 bool atOnce = highCase < 0;
                 int high = System.Math.Abs(highCase);
-                H2Release.ResetWorld();
+                PondDrains.ResetWorld();
                 H2Filling.ResetWorld();
                 int crest = surface + high, bank = crest + 1;
                 var w = new World(160, 16, 100);
@@ -750,7 +813,7 @@ namespace Issue20Tests
                     for (int z = z0; z <= z1; z++)
                     {
                         sim.PlaceStone(damX, y, z);
-                        if (!atOnce || (y == crest && z == z1)) H2Release.Placed(g, new BlockPos(damX, y, z));
+                        if (!atOnce || (y == crest && z == z1)) DamMarks.Placed(g, new BlockPos(damX, y, z));
                         sim.Run(100);
                     }
                 var watch = System.Diagnostics.Stopwatch.StartNew();
@@ -768,9 +831,9 @@ namespace Issue20Tests
                 for (int z = z0; z <= z1; z++)
                 {
                     sim.BreakBlock(damX, crest, z);
-                    moved += H2Release.Opened(g, new BlockPos(damX, crest, z));
+                    moved += PondRelease.Opened(g, new BlockPos(damX, crest, z));
                 }
-                H2Release.RunAll(g);
+                PondDrains.RunAll(g);
                 H2DamPools.RunAll(g);
                 Check(sim.Settle(600_000, 3_000_000), $"river flow dam {high} high: settles after the top course goes");
                 // what the remaining courses hold stays (a 2-high dam keeps a 1-high pool)
@@ -782,8 +845,8 @@ namespace Issue20Tests
             EarthRiverQuery.Surface = null;
             EarthRiverQuery.IsRiver = _ => false;
             EarthRiverQuery.Active = false;
-            H2Release.DrainRate = 1;
-            H2Release.ResetWorld();
+            PondDrains.DrainRate = 1;
+            PondDrains.ResetWorld();
             H2Filling.ResetWorld();
         }
 
@@ -798,14 +861,14 @@ namespace Issue20Tests
         {
             H2Filling.Enabled = true;
             H2Filling.Vessels = false;
-            H2Filling.SupplyFactor = 2;
-            H2Release.Enabled = true;
+            HeldLevels.SupplyFactor = 2;
+            PondRelease.Enabled = true;
             EarthRiverQuery.Active = false;
             int fresh = F.Make(F.Water, F.Still, 7);
             foreach (var shape in new[] { "unloaded-at-break", "saved-while-loading", "lowland-unloaded" })
             {
-                H2Release.DrainRate = 1;
-                H2Release.ResetWorld();
+                PondDrains.DrainRate = 1;
+                PondDrains.ResetWorld();
                 H2Filling.ResetWorld();
                 var w = new World(70, 14, 70);
                 w.FillSolid(0, 0, 0, 69, 3, 69);
@@ -824,41 +887,41 @@ namespace Issue20Tests
                 string name = "loaded land " + shape;
                 if (shape == "unloaded-at-break") g.Unloaded = q => q.X < 32;
                 sim.BreakBlock(34, 7, 32);
-                int moved = H2Release.Opened(g, new BlockPos(34, 7, 32));
+                int moved = PondRelease.Opened(g, new BlockPos(34, 7, 32));
                 if (shape == "unloaded-at-break")
                 {
-                    Check(moved == 0 && H2Release.Running == 0 && Pond() == pond, name + $": a pond reaching unloaded land keeps its water ({moved} moved, {Pond()} of {pond} stay)");
+                    Check(moved == 0 && PondDrains.Running == 0 && Pond() == pond, name + $": a pond reaching unloaded land keeps its water ({moved} moved, {Pond()} of {pond} stay)");
                     continue;
                 }
-                Check(moved == top && H2Release.Running == 1, name + $": the top layer drains ({moved} of {top})");
+                Check(moved == top && PondDrains.Running == 1, name + $": the top layer drains ({moved} of {top})");
                 if (shape == "saved-while-loading")
                 {
-                    var data = H2Release.Save();
-                    H2Release.Load(data);
+                    var data = PondDrains.Save();
+                    PondDrains.Load(data);
                     g.Unloaded = q => q.X < 32;
-                    H2Release.Tick(g, 1f);
-                    Check(H2Release.Running == 0 && H2Release.Pending == 1 && Pond() == pond, name + $": loaded while the pond's land is still unloaded, the drain waits ({H2Release.Running} running, {H2Release.Pending} waiting)");
+                    PondDrains.Tick(g, 1f);
+                    Check(PondDrains.Running == 0 && PondDrains.Pending == 1 && Pond() == pond, name + $": loaded while the pond's land is still unloaded, the drain waits ({PondDrains.Running} running, {PondDrains.Pending} waiting)");
                     g.Unloaded = null;
-                    H2Release.Tick(g, 1f);
-                    Check(H2Release.Running == 0 && H2Release.Pending == 1, name + ": it is not asked again before its wait is over");
+                    PondDrains.Tick(g, 1f);
+                    Check(PondDrains.Running == 0 && PondDrains.Pending == 1, name + ": it is not asked again before its wait is over");
                     sim.Run(6000);
-                    H2Release.Tick(g, 1f);
-                    Check(H2Release.Running == 1 && H2Release.Pending == 0, name + $": once the land has loaded, the drain starts again ({H2Release.Running} running)");
+                    PondDrains.Tick(g, 1f);
+                    Check(PondDrains.Running == 1 && PondDrains.Pending == 0, name + $": once the land has loaded, the drain starts again ({PondDrains.Running} running)");
                 }
                 else
                 {
                     g.Unloaded = q => q.Z >= 33;
-                    for (int t = 0; t < 5; t++) H2Release.Tick(g, 1f);
-                    Check(Pond() == pond && H2Release.Running == 1, name + $": with the lowland unloaded nothing leaves the pond ({Pond()} of {pond})");
+                    for (int t = 0; t < 5; t++) PondDrains.Tick(g, 1f);
+                    Check(Pond() == pond && PondDrains.Running == 1, name + $": with the lowland unloaded nothing leaves the pond ({Pond()} of {pond})");
                     g.Unloaded = null;
                 }
-                for (int t = 0; t < 120 && H2Release.Running > 0; t++) H2Release.Tick(g, 1f);
+                for (int t = 0; t < 120 && PondDrains.Running > 0; t++) PondDrains.Tick(g, 1f);
                 sim.Settle(600_000, 3_000_000);
-                Check(H2Release.Running == 0 && Pond() == pond - top && Low() >= top, name + $": the drain ends, the water stands below ({Pond()} in the pond, {Low()} below)");
+                Check(PondDrains.Running == 0 && Pond() == pond - top && Low() >= top, name + $": the drain ends, the water stands below ({Pond()} in the pond, {Low()} below)");
                 Console.WriteLine($"{name}: {Pond()} in the pond, {Low()} below");
             }
-            H2Release.DrainRate = 1;
-            H2Release.ResetWorld();
+            PondDrains.DrainRate = 1;
+            PondDrains.ResetWorld();
             H2Filling.ResetWorld();
         }
 
@@ -869,7 +932,7 @@ namespace Issue20Tests
         /// </summary>
         static void SaveLoadCases()
         {
-            H2Release.ResetWorld();
+            PondDrains.ResetWorld();
             string text = string.Join("\n", new[]
             {
                 "0 water 0 10,20,30;11,20,30",
@@ -883,29 +946,29 @@ namespace Issue20Tests
                 "pool x 1,2,3",
                 ""
             });
-            H2Release.Load(System.Text.Encoding.UTF8.GetBytes(text));
-            Check(H2Release.Pending == 3, $"save/load: three drains load, the broken lines are skipped ({H2Release.Pending})");
+            PondDrains.Load(System.Text.Encoding.UTF8.GetBytes(text));
+            Check(PondDrains.Pending == 3, $"save/load: three drains load, the broken lines are skipped ({PondDrains.Pending})");
             Check(H2DamPools.HasPending, "save/load: the river pool's record loads");
-            var again = System.Text.Encoding.UTF8.GetString(H2Release.Save()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            var again = System.Text.Encoding.UTF8.GetString(PondDrains.Save()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
             Check(again.Length == 5 && again[0] == "hydrology-drains 1", $"save/load: saving again writes the version line and the four records ({again.Length}: {again[0]})");
             Check(Array.Exists(again, l => l == "0 water 0 10,20,30;11,20,30") && Array.Exists(again, l => l == "2 saltwater 3 -5,7,9")
                 && Array.Exists(again, l => l == "0 somemodliquid 1 1,2,3") && Array.Exists(again, l => l == "pool 0 100,64,200"),
                 "save/load: each record comes back as it was (dimension, liquid, rounds, openings)");
             // Fable's pass (R4): the saved text loads again; a newer format is refused on purpose and said so
-            H2Release.Load(System.Text.Encoding.UTF8.GetBytes(string.Join("\n", again)));
-            Check(H2Release.Pending == 3 && H2DamPools.HasPending, $"save/load: the versioned save loads again ({H2Release.Pending})");
+            PondDrains.Load(System.Text.Encoding.UTF8.GetBytes(string.Join("\n", again)));
+            Check(PondDrains.Pending == 3 && H2DamPools.HasPending, $"save/load: the versioned save loads again ({PondDrains.Pending})");
             string said = null;
-            var logBefore = H2Release.Log;
-            H2Release.Log = l => said = l;
-            H2Release.Load(System.Text.Encoding.UTF8.GetBytes("hydrology-drains 2\n0 water 0 10,20,30\npool 0 1,2,3\n"));
-            H2Release.Log = logBefore;
-            Check(H2Release.Pending == 0 && !H2DamPools.HasPending && said != null && said.Contains("hydrology-drains 2"),
+            var logBefore = PondRelease.Log;
+            PondRelease.Log = l => said = l;
+            PondDrains.Load(System.Text.Encoding.UTF8.GetBytes("hydrology-drains 2\n0 water 0 10,20,30\npool 0 1,2,3\n"));
+            PondRelease.Log = logBefore;
+            Check(PondDrains.Pending == 0 && !H2DamPools.HasPending && said != null && said.Contains("hydrology-drains 2"),
                 $"save/load: a newer format is refused and logged ({said})");
-            H2Release.Load(System.Text.Encoding.UTF8.GetBytes(""));
-            Check(H2Release.Pending == 0 && !H2DamPools.HasPending && H2Release.Save().Length == 0, "save/load: an empty save loads as nothing");
-            H2Release.Load(null);
-            Check(H2Release.Pending == 0, "save/load: no save data loads as nothing");
-            H2Release.ResetWorld();
+            PondDrains.Load(System.Text.Encoding.UTF8.GetBytes(""));
+            Check(PondDrains.Pending == 0 && !H2DamPools.HasPending && PondDrains.Save().Length == 0, "save/load: an empty save loads as nothing");
+            PondDrains.Load(null);
+            Check(PondDrains.Pending == 0, "save/load: no save data loads as nothing");
+            PondDrains.ResetWorld();
         }
 
         /// <summary>Fable re-review of HY-0014: two remembered searches that share a cell (a T-junction searched from two
@@ -913,25 +976,26 @@ namespace Issue20Tests
         /// search's other cells.</summary>
         static void LinkedSearchCases()
         {
+            static CellSet Cells(params (int, int, int)[] cells) { var set = new CellSet(); foreach (var c in cells) set.Add(c); return set; }
             H2Filling.ResetWorld();
-            var t = typeof(H2Filling);
+            var t = typeof(HeldLevels);
             var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
             var remember = t.GetMethod("RememberHeld", flags);
             var live = (System.Collections.Generic.HashSet<int>)t.GetField("liveSearches", flags).GetValue(null);
             var water = Liquids.WaterSource;
-            var a = new System.Collections.Generic.HashSet<(int, int, int)> { (0, 5, 0), (1, 5, 0), (2, 5, 0) };
-            var b = new System.Collections.Generic.HashSet<(int, int, int)> { (2, 5, 0), (2, 5, 1), (2, 5, 2), (2, 5, 3) };
+            var a = Cells((0, 5, 0), (1, 5, 0), (2, 5, 0));
+            var b = Cells((2, 5, 0), (2, 5, 1), (2, 5, 2), (2, 5, 3));
             long until = long.MaxValue;
             remember.Invoke(null, new object[] { a, 0, water, until, 0 });
             remember.Invoke(null, new object[] { b, 0, water, until, 0 });
             Check(live.Count == 2, $"linked searches: two searches live ({live.Count})");
             // beside (2, 5, 3), a cell only the newer search covers
-            H2Filling.ForgetAround(0, 2, 5, 4);
+            HeldLevels.ForgetAround(0, 2, 5, 4);
             Check(live.Count == 0, $"linked searches: a change beside the newer one forgets the older one too ({live.Count} live)");
             remember.Invoke(null, new object[] { a, 0, water, until, 0 });
-            var c = new System.Collections.Generic.HashSet<(int, int, int)> { (9, 5, 9) };
+            var c = Cells((9, 5, 9));
             remember.Invoke(null, new object[] { c, 0, water, until, 0 });
-            H2Filling.ForgetAround(0, 9, 5, 10);
+            HeldLevels.ForgetAround(0, 9, 5, 10);
             Check(live.Count == 1, $"linked searches: a change beside an unrelated search leaves the other ({live.Count} live)");
             // the second re-review: a chain of 100,000 searches (search i covers cells i and i + 1) is forgotten from its newest
             // end without overflowing the stack
@@ -939,17 +1003,17 @@ namespace Issue20Tests
             for (int i = 0; i < 100000; i++)
             {
                 if (i % 50000 == 0) H2Filling.ResetWorld();
-                var cells = new System.Collections.Generic.HashSet<(int, int, int)> { (i % 50000, 5, 20), (i % 50000 + 1, 5, 20) };
+                var cells = Cells((i % 50000, 5, 20), (i % 50000 + 1, 5, 20));
                 remember.Invoke(null, new object[] { cells, 0, water, until, 0 });
             }
             int before = live.Count;
-            H2Filling.ForgetAround(0, 50000, 5, 21);
+            HeldLevels.ForgetAround(0, 50000, 5, 21);
             Check(before >= 50000 && live.Count == 0, $"linked searches: a chain of {before} is forgotten at once, without overflowing the stack ({live.Count} live)");
             // an answer that has run out links nothing
             H2Filling.ResetWorld();
             remember.Invoke(null, new object[] { a, 0, water, 0L, 0 });
             remember.Invoke(null, new object[] { b, 0, water, until, 0 });
-            H2Filling.ForgetAround(0, 2, 5, 4);
+            HeldLevels.ForgetAround(0, 2, 5, 4);
             Check(live.Count == 1, $"linked searches: a run-out answer is not linked ({live.Count} live)");
             H2Filling.ResetWorld();
         }
@@ -991,6 +1055,12 @@ namespace Issue20Tests
                 for (int x = 10; x <= 38; x++) for (int z = 1; z <= 38; z++) for (int y = 4; y <= 7; y++) w.SetFluid(x, y, z, src);
                 H4Rapids.CheckSource(g, edge, B(g, 9, 7, 14));
                 Check(w.Get(9, 7, 14) == src, $"H4: the drop filled, the edge is ordinary again ({F.Name(w.Get(9, 7, 14))})");
+            }
+            {
+                // the smallest drop that makes rapids (H4Rapids.RapidDrop): exactly 2 blocks
+                var (w, sim, g) = Ledge(4);
+                H4Rapids.CheckSource(g, edge, B(g, 9, 7, 14));
+                Check(w.Get(9, 7, 14) == rapid, $"H4: a source beside a 2-block drop turns rapid ({F.Name(w.Get(9, 7, 14))})");
             }
             {
                 var (w, sim, g) = Ledge(5);
@@ -1048,8 +1118,8 @@ namespace Issue20Tests
                 int id = F.Make(F.Water, F.E, 5);
                 Check(F.Flow(H7Settling.Label(g, new BlockPos(12, 7, 12), id, 5)) == F.D, "H7: flowing water over air is labelled falling");
                 Check(H7Settling.Label(g, new BlockPos(14, 6, 14), id, 5) == id, "H7: flowing water over a source keeps its label");
-                Check(H7Settling.HeldByBlock(g, new BlockPos(8, 4, 8), out _), "H7: the ground holds a cell up");
-                Check(!H7Settling.HeldByBlock(g, new BlockPos(14, 6, 14), out var under) && under.Id == src, "H7: over water, the water under the cell is read");
+                Check(H7Settling.HeldByBlock(new BlockReader().Start(g), new BlockPos(8, 4, 8), out _), "H7: the ground holds a cell up");
+                Check(!H7Settling.HeldByBlock(new BlockReader().Start(g), new BlockPos(14, 6, 14), out var under) && under.Id == src, "H7: over water, the water under the cell is read");
             }
             {
                 // side feed: a cell between a neighbour falling in the air (level 6) and one resting on the ground (level 4)
@@ -1088,10 +1158,10 @@ namespace Issue20Tests
         {
             H2Filling.Enabled = true;
             H2Filling.Vessels = true;
-            H2Filling.SupplyFactor = 2;
-            H2Release.Enabled = true;
-            H2Release.DrainRate = 0;
-            H2Release.ResetWorld();
+            HeldLevels.SupplyFactor = 2;
+            PondRelease.Enabled = true;
+            PondDrains.DrainRate = 0;
+            PondDrains.ResetWorld();
             H2Filling.ResetWorld();
             int fresh = F.Make(F.Water, F.Still, 7);
             const int z0 = 37, z1 = 42, damX = 65, crest = 9;
@@ -1115,21 +1185,21 @@ namespace Issue20Tests
                 for (int z = z0; z <= z1; z++)
                 {
                     sim.PlaceStone(damX, y, z);
-                    H2Release.Placed(g, new BlockPos(damX, y, z));
+                    DamMarks.Placed(g, new BlockPos(damX, y, z));
                     sim.Run(100);
                 }
             H2DamPools.RunAll(g);
             sim.Settle(600_000, 3_000_000);
-            H2Release.DrainRate = 1;
+            PondDrains.DrainRate = 1;
             sim.BreakBlock(damX, crest, 39);
-            int moved = H2Release.Opened(g, new BlockPos(damX, crest, 39));
+            int moved = PondRelease.Opened(g, new BlockPos(damX, crest, 39));
             bool done = false;
             var t = new System.Threading.Thread(() =>
             {
-                for (int i = 0; i < 6; i++) { H2Release.Tick(g, 1f); H2DamPools.Tick(g, 1f); sim.Run(500); }
+                for (int i = 0; i < 6; i++) { PondDrains.Tick(g, 1f); H2DamPools.Tick(g, 1f); sim.Run(500); }
                 sim.PlaceStone(50, 10, 39);
-                H2Release.Placed(g, new BlockPos(50, 10, 39));
-                for (int i = 0; i < 3; i++) { H2Release.Tick(g, 1f); H2DamPools.Tick(g, 1f); sim.Run(500); }
+                DamMarks.Placed(g, new BlockPos(50, 10, 39));
+                for (int i = 0; i < 3; i++) { PondDrains.Tick(g, 1f); H2DamPools.Tick(g, 1f); sim.Run(500); }
                 done = true;
             }, 64 * 1024 * 1024);
             t.IsBackground = true;
@@ -1143,12 +1213,12 @@ namespace Issue20Tests
                 Console.WriteLine($"{checks - failures}/{checks} checks passed; {failures} failed");
                 Environment.Exit(1);
             }
-            Console.WriteLine($"pool over a drain: {moved} let out, the ticks came back, {H2DamPools.Running} pools filling, {H2Release.Running} drains");
+            Console.WriteLine($"pool over a drain: {moved} let out, the ticks came back, {H2DamPools.Running} pools filling, {PondDrains.Running} drains");
             EarthRiverQuery.Surface = null;
             EarthRiverQuery.IsRiver = _ => false;
             EarthRiverQuery.Active = false;
-            H2Release.DrainRate = 1;
-            H2Release.ResetWorld();
+            PondDrains.DrainRate = 1;
+            PondDrains.ResetWorld();
             H2Filling.ResetWorld();
         }
 
@@ -1158,9 +1228,9 @@ namespace Issue20Tests
         static void LargeBodyCase()
         {
             H2Filling.Enabled = true;
-            H2Release.Enabled = true;
-            H2Release.DrainRate = 1;
-            H2Release.ResetWorld();
+            PondRelease.Enabled = true;
+            PondDrains.DrainRate = 1;
+            PondDrains.ResetWorld();
             H2Filling.ResetWorld();
             EarthRiverQuery.Active = false;
             int salt = F.Make(F.Salt, F.Still, 7);
@@ -1171,11 +1241,11 @@ namespace Issue20Tests
             var g = new GameWorld(sim);
             sim.BreakBlock(302, 4, 100);
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            int first = H2Release.Opened(g, new BlockPos(302, 4, 100));
+            int first = PondRelease.Opened(g, new BlockPos(302, 4, 100));
             double ms1 = sw.Elapsed.TotalMilliseconds;
             sim.BreakBlock(302, 4, 101);
             sw.Restart();
-            int second = H2Release.Opened(g, new BlockPos(302, 4, 101));
+            int second = PondRelease.Opened(g, new BlockPos(302, 4, 101));
             double ms2 = sw.Elapsed.TotalMilliseconds;
             Check(first == 0 && second == 0, "large body: the sea keeps its water");
             Check(ms2 < ms1 / 5, $"large body: the second break beside it is answered from memory ({ms1:0.0} ms, then {ms2:0.00} ms)");
@@ -1183,7 +1253,7 @@ namespace Issue20Tests
             sim.Now += 31000;
             sim.BreakBlock(302, 4, 102);
             sw.Restart();
-            H2Release.Opened(g, new BlockPos(302, 4, 102));
+            PondRelease.Opened(g, new BlockPos(302, 4, 102));
             double ms3 = sw.Elapsed.TotalMilliseconds;
             Check(ms3 > ms2, $"large body: after 30 s it is measured again ({ms3:0.0} ms)");
             // the reviewer's re-review (high): through the driver, as in the game, a second shore break is answered from memory
@@ -1214,22 +1284,22 @@ namespace Issue20Tests
             }
             // Fable's re-review (low 6): a player's change beside a remembered body forgets it at once
             sim.BreakBlock(302, 4, 103);
-            H2Release.Opened(g, new BlockPos(302, 4, 103));
+            PondRelease.Opened(g, new BlockPos(302, 4, 103));
             sw.Restart();
             sim.BreakBlock(302, 4, 104);
-            H2Release.Opened(g, new BlockPos(302, 4, 104));
+            PondRelease.Opened(g, new BlockPos(302, 4, 104));
             double ms4 = sw.Elapsed.TotalMilliseconds;
-            H2Release.ForgetLargeBodyNear(0, 302, 4, 105);
+            PondRelease.ForgetLargeBodyNear(0, 302, 4, 105);
             sw.Restart();
             sim.BreakBlock(302, 4, 105);
-            H2Release.Opened(g, new BlockPos(302, 4, 105));
+            PondRelease.Opened(g, new BlockPos(302, 4, 105));
             double ms5 = sw.Elapsed.TotalMilliseconds;
             Check(ms5 > ms4 * 5, $"large body: a player's change beside it forgets it ({ms4:0.00} ms remembered, {ms5:0.0} ms measured again)");
-            H2Release.ResetWorld();
+            PondDrains.ResetWorld();
             H2Filling.ResetWorld();
         }
 
-        sealed class FakeFaults : ReleaseDriver.IFaults
+        sealed class FakeFaults : IFaults
         {
             public bool off; public int faults;
             public bool Off => off;
@@ -1246,10 +1316,10 @@ namespace Issue20Tests
         {
             H2Filling.Enabled = true;
             H2Filling.Vessels = false;
-            H2Filling.SupplyFactor = 2;
-            H2Release.Enabled = true;
-            H2Release.DrainRate = 1;
-            H2Release.ResetWorld();
+            HeldLevels.SupplyFactor = 2;
+            PondRelease.Enabled = true;
+            PondDrains.DrainRate = 1;
+            PondDrains.ResetWorld();
             H2Filling.ResetWorld();
             EarthRiverQuery.Active = true;
             EarthRiverQuery.IsRiver = _ => false;
@@ -1271,48 +1341,54 @@ namespace Issue20Tests
             bool fill = true, rules = true;
             var warned = new System.Collections.Generic.List<string>();
             var driver = new ReleaseDriver(release, retries, () => fill, () => rules, l => warned.Add(l), l => warned.Add(l));
-            int unbound = 0;
-            driver.Unbound = _ => unbound++;
             var (w, sim, g) = Scene();
             sim.BreakBlock(20, 5, 4);
             driver.OnBreak(g, new BlockPos(20, 5, 4));
-            Check(H2Release.Running == 1, $"driver: a break through the driver starts the drain ({H2Release.Running})");
+            Check(PondDrains.Running == 1, $"driver: a break through the driver starts the drain ({PondDrains.Running})");
             for (int i = 0; i < 3; i++) { driver.OnTick(g, 0.5f); sim.Run(500); }
-            Check(H2Release.Running == 1 && warned.Count == 0, "driver: ticks run the drain");
+            Check(PondDrains.Running == 1 && warned.Count == 0, "driver: ticks run the drain");
             release.off = true;
             sim.BreakBlock(20, 5, 5);
             driver.OnBreak(g, new BlockPos(20, 5, 5));
-            Check(!driver.On && H2Release.Running == 1, "driver: with the release breaker off a break starts nothing");
+            Check(!driver.On && PondDrains.Running == 1, "driver: with the release breaker off a break starts nothing");
             driver.OnTick(g, 0.5f);
-            Check(H2Release.Running == 0 && H2Release.Pending == 1 && warned.Count == 1 && warned[0].Contains("1 pond drains"),
-                $"driver: the next tick ends the drain once, logged, and keeps it for the save ({H2Release.Running} running, {H2Release.Pending} kept, {warned.Count} lines)");
+            Check(PondDrains.Running == 0 && PondDrains.Pending == 1 && warned.Count == 1 && warned[0].Contains("1 pond drains"),
+                $"driver: the next tick ends the drain once, logged, and keeps it for the save ({PondDrains.Running} running, {PondDrains.Pending} kept, {warned.Count} lines)");
             driver.OnTick(g, 0.5f);
             Check(warned.Count == 1, "driver: ending is logged once");
             // the water rules off: the same
             release.off = false;
-            H2Release.ResetWorld();
+            PondDrains.ResetWorld();
             (w, sim, g) = Scene();
             sim.BreakBlock(20, 5, 4);
             driver.OnBreak(g, new BlockPos(20, 5, 4));
             rules = false;
             driver.OnTick(g, 0.5f);
-            Check(H2Release.Running == 0 && warned.Count == 2, $"driver: the water rules off end the drain too ({H2Release.Running}, {warned.Count} lines)");
+            Check(PondDrains.Running == 0 && warned.Count == 2, $"driver: the water rules off end the drain too ({PondDrains.Running}, {warned.Count} lines)");
             rules = true;
             // Earth's query unbound at run time: answered once
+            // seen through the vessels memo the answer resets (P7 dropped the client callback that counted it)
+            var checkedMs = typeof(H2Filling).GetField("worldVesselsCheckedMs", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            int resets = 0;
             EarthRiverQuery.UnboundPending = true;
-            driver.OnTick(g, 0.5f);
-            driver.OnTick(g, 0.5f);
-            Check(unbound == 1, $"driver: an unbound query is answered once ({unbound})");
+            for (int i = 0; i < 2; i++)
+            {
+                checkedMs.SetValue(null, 0L);
+                driver.OnTick(g, 0.5f);
+                if ((long)checkedMs.GetValue(null) == long.MinValue) resets++;
+            }
+            checkedMs.SetValue(null, long.MinValue); // as the first tick left it
+            Check(resets == 1, $"driver: an unbound query is answered once ({resets})");
             // H2's fill off in the config: a break starts nothing
             fill = false;
-            H2Release.ResetWorld();
+            PondDrains.ResetWorld();
             (w, sim, g) = Scene();
             sim.BreakBlock(20, 5, 4);
             driver.OnBreak(g, new BlockPos(20, 5, 4));
-            Check(H2Release.Running == 0, "driver: with H2's fill off nothing runs");
+            Check(PondDrains.Running == 0, "driver: with H2's fill off nothing runs");
             Check(release.faults == 0 && retries.faults == 0, "driver: no errors on the way");
             EarthRiverQuery.Active = false;
-            H2Release.ResetWorld();
+            PondDrains.ResetWorld();
             H2Filling.ResetWorld();
         }
 
@@ -1370,15 +1446,15 @@ namespace Issue20Tests
         {
             H2Filling.Enabled = true;
             H2Filling.Vessels = true;
-            H2Filling.SupplyFactor = 2;
-            H2Release.Enabled = true;
-            H2Release.DrainRate = 0;
+            HeldLevels.SupplyFactor = 2;
+            PondRelease.Enabled = true;
+            PondDrains.DrainRate = 0;
             int fresh = F.Make(F.Water, F.Still, 7);
             const int z0 = 37, z1 = 42, damX = 220, crest = 9;
             int Raised(World w) { int n = 0; for (int x = 1; x < damX; x++) for (int z = z0; z <= z1; z++) if (F.IsSource(w.Get(x, crest, z))) n++; return n; }
             (World w, Sim sim, GameWorld g) Scene()
             {
-                H2Release.ResetWorld();
+                PondDrains.ResetWorld();
                 H2Filling.ResetWorld();
                 var w = new World(300, 16, 80);
                 w.FillSolid(0, 0, 0, 299, 10, 79);
@@ -1400,7 +1476,7 @@ namespace Issue20Tests
                     for (int z = z0; z <= z1; z++)
                     {
                         sim.PlaceStone(damX, y, z);
-                        H2Release.Placed(g, new BlockPos(damX, y, z));
+                        DamMarks.Placed(g, new BlockPos(damX, y, z));
                     }
             }
             // control: all loaded
@@ -1440,8 +1516,8 @@ namespace Issue20Tests
             EarthRiverQuery.Surface = null;
             EarthRiverQuery.IsRiver = _ => false;
             EarthRiverQuery.Active = false;
-            H2Release.DrainRate = 1;
-            H2Release.ResetWorld();
+            PondDrains.DrainRate = 1;
+            PondDrains.ResetWorld();
             H2Filling.ResetWorld();
         }
 
@@ -1456,15 +1532,15 @@ namespace Issue20Tests
         {
             H2Filling.Enabled = true;
             H2Filling.Vessels = true;
-            H2Filling.SupplyFactor = 2;
-            H2Release.Enabled = true;
-            H2Release.DrainRate = 0;
+            HeldLevels.SupplyFactor = 2;
+            PondRelease.Enabled = true;
+            PondDrains.DrainRate = 0;
             int fresh = F.Make(F.Water, F.Still, 7);
             const int z0 = 37, z1 = 42, damX = 110, crest = 9;
             int Surface(int x) => x <= 40 ? 10 : x <= 80 ? 9 : 8;
             (World w, Sim sim, GameWorld g, int raised) Run(bool partlyUnloaded)
             {
-                H2Release.ResetWorld();
+                PondDrains.ResetWorld();
                 H2Filling.ResetWorld();
                 var w = new World(200, 16, 80);
                 w.FillSolid(0, 0, 0, 199, 12, 79);
@@ -1484,7 +1560,7 @@ namespace Issue20Tests
                     for (int z = z0; z <= z1; z++)
                     {
                         sim.PlaceStone(damX, y, z);
-                        H2Release.Placed(g, new BlockPos(damX, y, z));
+                        DamMarks.Placed(g, new BlockPos(damX, y, z));
                     }
                 H2DamPools.RunAll(g);
                 for (int i = 0; i < 4; i++) { sim.Now += 6000; H2DamPools.Tick(g, 1f); H2DamPools.RunAll(g); }
@@ -1506,25 +1582,25 @@ namespace Issue20Tests
             EarthRiverQuery.Surface = null;
             EarthRiverQuery.IsRiver = _ => false;
             EarthRiverQuery.Active = false;
-            H2Release.DrainRate = 1;
-            H2Release.ResetWorld();
+            PondDrains.DrainRate = 1;
+            PondDrains.ResetWorld();
             H2Filling.ResetWorld();
         }
 
-        /// <summary>HY-0010: what H2Release allocates and takes per call (printed, with loose bounds): a block placed on dry
+        /// <summary>HY-0010: what the pond release allocates and takes per call (printed, with loose bounds): a block placed on dry
         /// land, a block placed beside a pond, a pond opened onto land at its level (kept), a pond opened over a lowland of
         /// small pools (planned, then dropped).</summary>
         static void AllocCases()
         {
             H2Filling.Enabled = true;
             H2Filling.Vessels = false;
-            H2Release.Enabled = true;
-            H2Release.DrainRate = 1;
+            PondRelease.Enabled = true;
+            PondDrains.DrainRate = 1;
             EarthRiverQuery.Active = false;
             int fresh = F.Make(F.Water, F.Still, 7);
             foreach (var shape in new[] { "plateau", "pools" })
             {
-                H2Release.ResetWorld();
+                PondDrains.ResetWorld();
                 H2Filling.ResetWorld();
                 var w = new World(50, 14, 30);
                 w.FillSolid(0, 0, 0, 49, 3, 29);
@@ -1556,16 +1632,31 @@ namespace Issue20Tests
                 }
                 var open = new BlockPos(x1, 7, 15);
                 int got = 0;
-                long ob = Measure(() => { got = H2Release.Opened(g, open); H2Release.ResetWorld(); return got; }, out double ous);
+                long ob = Measure(() => { got = PondRelease.Opened(g, open); PondDrains.ResetWorld(); return got; }, out double ous);
                 Check(shape == "plateau" ? got == 0 : got > 0, $"alloc {shape}: the opening {(shape == "plateau" ? "keeps" : "drains")} ({got})");
                 var dry = new BlockPos(40, 13, 5);
-                long db = Measure(() => H2Release.Placed(g, dry), out double dus);
+                long db = Measure(() => DamMarks.Placed(g, dry), out double dus);
                 var wet = new BlockPos(x0 + 1, 8, z0 + 1);
-                long wb = Measure(() => H2Release.Placed(g, wet), out double wus);
+                long wb = Measure(() => DamMarks.Placed(g, wet), out double wus);
                 Console.WriteLine($"alloc {shape}: Opened {ob} B {ous:0.0} us; Placed dry {db} B {dus:0.00} us; Placed by the pond {wb} B {wus:0.0} us");
                 Check(db == 0, $"alloc {shape}: a block placed away from water allocates almost nothing ({db} B)");
             }
-            H2Release.ResetWorld();
+            // R3: forgetting the remembered answers in a box (every drain's end and every dam's wake) reuses its scratch list
+            // a few answers inside the box each time, so the calls remove entries
+            var heldMemo = (System.Collections.Generic.Dictionary<(int, int, int, int), (long, int, int)>)typeof(HeldLevels)
+                .GetField("heldMemo", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).GetValue(null);
+            var unheldMemo = (System.Collections.Generic.Dictionary<(int, int, int, int), (long, int)>)typeof(HeldLevels)
+                .GetField("unheldMemo", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).GetValue(null);
+            void Remember() { for (int k = 0; k < 4; k++) { heldMemo[(0, 5 + k, 6, 7)] = (long.MaxValue, 0, 0); unheldMemo[(1, 5 + k, 6, 7)] = (long.MaxValue, 0); } }
+            Remember();
+            HeldLevels.ForgetHeldNear(0, 0, 0, 0, 40, 12, 30);
+            long f0 = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 400; i++) { Remember(); HeldLevels.ForgetHeldNear(0, 0, 0, 0, 40, 12, 30); }
+            long fb = (GC.GetAllocatedBytesForCurrentThread() - f0) / 400;
+            bool removed = !heldMemo.ContainsKey((0, 5, 6, 7)) && !unheldMemo.ContainsKey((1, 8, 6, 7));
+            Console.WriteLine($"alloc: ForgetHeldNear {fb} B");
+            Check(fb == 0 && removed, $"alloc: ForgetHeldNear removes the answers in its box and allocates nothing ({fb} B, removed {removed})");
+            PondDrains.ResetWorld();
             H2Filling.ResetWorld();
         }
 
@@ -1573,16 +1664,16 @@ namespace Issue20Tests
         {
             H2Filling.Enabled = true;
             H2Filling.Vessels = false;
-            H2Filling.SupplyFactor = 2;
-            H2Release.Enabled = true;
+            HeldLevels.SupplyFactor = 2;
+            PondRelease.Enabled = true;
             EarthRiverQuery.Active = true;
             int fresh = F.Make(F.Water, F.Still, 7);
             foreach (var shape in new[] { "hollow", "flat", "lake", "river", "ledge", "plateau", "hollow-rate", "hollow-closed" })
             {
                 // rc.9: the drain runs over time ("hollow-rate"); the other shapes let it all out at once (rc.8)
                 bool rate = shape == "hollow-rate" || shape == "hollow-closed";
-                H2Release.DrainRate = rate ? 1 : 0;
-                H2Release.ResetWorld();
+                PondDrains.DrainRate = rate ? 1 : 0;
+                PondDrains.ResetWorld();
                 EarthRiverQuery.IsRiver = shape == "river" ? q => q.X >= 40 : _ => false;
                 H2Filling.ResetWorld();
                 var w = new World(50, 14, 30);
@@ -1610,15 +1701,15 @@ namespace Issue20Tests
                 g.Config.Flooding = true;
                 long absorbed0 = HydrologyStats.ReleaseAbsorbed;
                 sim.BreakBlock(x1, 7, 15);
-                int moved = H2Release.Opened(g, new BlockPos(x1, 7, 15));
+                int moved = PondRelease.Opened(g, new BlockPos(x1, 7, 15));
                 sim.BreakBlock(x1, 7, 16);
-                moved += H2Release.Opened(g, new BlockPos(x1, 7, 16));
+                moved += PondRelease.Opened(g, new BlockPos(x1, 7, 16));
                 string name = $"release {shape} ({pond} sources)";
                 if (rate)
                 {
                     // two opened cells, one block of water over their floor: 2 sources a second
-                    Check(H2Release.Running == 1, name + ": one drain runs for both openings");
-                    H2Release.Tick(g, 1f);
+                    Check(PondDrains.Running == 1, name + ": one drain runs for both openings");
+                    PondDrains.Tick(g, 1f);
                     sim.Settle(600_000, 3_000_000);
                     int topNow = 0;
                     for (int x = x0 + 1; x < x1; x++) for (int z = z0 + 1; z < z1; z++) if (F.IsSource(w.Get(x, 7, z))) topNow++;
@@ -1627,8 +1718,8 @@ namespace Issue20Tests
                     {
                         // the player closes both openings again: the drain stops, what has gone stays gone
                         w.SetSolid(x1, 7, 15, true); w.SetSolid(x1, 7, 16, true);
-                        H2Release.Tick(g, 1f);
-                        Check(H2Release.Running == 0, name + ": closing the openings ends the drain");
+                        PondDrains.Tick(g, 1f);
+                        Check(PondDrains.Running == 0, name + ": closing the openings ends the drain");
                         sim.Settle(600_000, 3_000_000);
                         int left = 0;
                         for (int x = x0 + 1; x < x1; x++) for (int z = z0 + 1; z < z1; z++) if (F.IsSource(w.Get(x, 7, z))) left++;
@@ -1638,8 +1729,8 @@ namespace Issue20Tests
                         Console.WriteLine($"{name}: {left} of {top} stand in the top layer after the openings close, {below} below");
                         continue;
                     }
-                    for (int t = 0; t < 30 && H2Release.Running > 0; t++) H2Release.Tick(g, 1f);
-                    Check(H2Release.Running == 0, name + ": the drain ends within 30 s");
+                    for (int t = 0; t < 30 && PondDrains.Running > 0; t++) PondDrains.Tick(g, 1f);
+                    Check(PondDrains.Running == 0, name + ": the drain ends within 30 s");
                 }
                 Check(sim.Settle(600_000, 3_000_000), name + ": settles");
                 int outside = 0, inPond = 0, above = 0;
@@ -1676,13 +1767,12 @@ namespace Issue20Tests
                 }
                 Console.WriteLine($"{name}: moved {moved}, {inPond} in the pond, {outside} outside ({above} above the floor), updates={sim.Updates}");
             }
-            H2Release.DrainRate = 1;
-            H2Release.ResetWorld();
+            PondDrains.DrainRate = 1;
+            PondDrains.ResetWorld();
             EarthRiverQuery.IsRiver = _ => false;
             EarthRiverQuery.Active = false;
             H2Filling.ResetWorld();
         }
-#endif
 
         static void RiverRegressions()
         {
@@ -1724,7 +1814,6 @@ namespace Issue20Tests
             EarthRiverQuery.Surface = null;
         }
 
-#if !BASELINE
         /// <summary>
         /// rc.11 (EA-0066, decision 0009): a dam across a natural river. The river: pool A (x 1..40, surface 9) steps down to
         /// pool B (x 41..90, surface 8), 6 wide (z 37..42), banks at 10; B runs out over its end into a lowland too wide to be held (68 x 98, floor 2),
@@ -1737,10 +1826,10 @@ namespace Issue20Tests
         {
             H2Filling.Enabled = true;
             H2Filling.Vessels = true;
-            H2Filling.SupplyFactor = 2;
-            H2Release.Enabled = true;
-            H2Release.DrainRate = 0;
-            H2Release.ResetWorld();
+            HeldLevels.SupplyFactor = 2;
+            PondRelease.Enabled = true;
+            PondDrains.DrainRate = 0;
+            PondDrains.ResetWorld();
             H2Filling.ResetWorld();
             int fresh = F.Make(F.Water, F.Still, 7);
             const int z0 = 37, z1 = 42, damX = 65;
@@ -1750,7 +1839,7 @@ namespace Issue20Tests
             // levee and the Rhine filled to the upper pool's level beside it, and the dam's water then never drained)
             bool levee = crestCase < 0;
             int crest = System.Math.Abs(crestCase);
-            H2Release.ResetWorld();
+            PondDrains.ResetWorld();
             H2Filling.ResetWorld();
             int Surface(int x) => x <= 40 ? 9 : 8;
             var w = new World(160, 16, 100);
@@ -1794,7 +1883,7 @@ namespace Issue20Tests
                 for (int z = z0; z <= z1; z++)
                 {
                     sim.PlaceStone(damX, y, z);
-                    H2Release.Placed(g, new BlockPos(damX, y, z));
+                    DamMarks.Placed(g, new BlockPos(damX, y, z));
                     sim.Run(200);
                 }
             Check(sim.Settle(600_000, 3_000_000), "river dam: settles with the dam");
@@ -1819,9 +1908,9 @@ namespace Issue20Tests
             for (int z = z0; z <= z1; z++)
             {
                 sim.BreakBlock(damX, 9, z);
-                moved += H2Release.Opened(g, new BlockPos(damX, 9, z));
+                moved += PondRelease.Opened(g, new BlockPos(damX, 9, z));
             }
-            H2Release.RunAll(g);
+            PondDrains.RunAll(g);
             Check(sim.Settle(600_000, 3_000_000), "river dam: settles after the top course goes");
             int left = Raised(1, 90);
             Check((levee ? moved >= reach : moved == up) && left == 0, $"river dam: the raised water drains and nothing stays raised ({moved} let out, {left} raised)");
@@ -1832,10 +1921,9 @@ namespace Issue20Tests
             EarthRiverQuery.Surface = null;
             EarthRiverQuery.IsRiver = _ => false;
             EarthRiverQuery.Active = false;
-            H2Release.DrainRate = 1;
-            H2Release.ResetWorld();
+            PondDrains.DrainRate = 1;
+            PondDrains.ResetWorld();
             H2Filling.ResetWorld();
         }
-#endif
     }
 }
